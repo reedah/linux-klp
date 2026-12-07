@@ -1,0 +1,91 @@
+# linux-klp: a livepatchable Alpine kernel
+
+linux-klp is Alpine's `linux-lts` kernel with the `virt` configuration, built with livepatch
+support for x86_64 virtual machines. Security fixes ship as signed, cumulative livepatch modules,
+so a node picks up most fixes without a reboot.
+
+This repository holds what's needed to build the kernel and its livepatches. It shows what
+the public canary channel serves now: one kernel's build files, and the livepatch patches for the
+kernels canary carries. Source for older and retired releases is published on
+[kernel.nuvoletta.net](https://kernel.nuvoletta.net).
+
+## Installing
+
+On Alpine 3.22 or newer, x86_64:
+
+```sh
+wget -qO- https://kernel.nuvoletta.net/install.sh | sh
+```
+
+This adds the canary repository and its signing keys (the current one and the next),
+installs `linux-klp`, `klp-tools` and `linux-klp-livepatch`, and sets the kernel as the boot
+default. It never reboots. Run `install.sh --help` for options, including `--remove`.
+`ansible/klp.yml` does the same for a fleet.
+
+On a node, `klp status` shows the running kernel's livepatch and the patches in it.
+
+## Supported platforms
+
+- **Architecture:** x86_64. ARM (aarch64) is planned.
+- **Alpine:** 3.22 or newer.
+- **Boot loaders:** the installer finds the boot loader and makes linux-klp its default:
+  - GRUB, on BIOS or UEFI;
+  - extlinux, for BIOS installs.
+
+  It stops if it finds none, or more than one. systemd-boot is detected but not supported yet.
+- **Hypervisors:** the kernel uses Alpine's `virt` configuration, so it should run as a guest
+  on the usual hypervisors. It's mostly tested on KVM.
+
+## Layout
+
+| Path | What it is |
+|---|---|
+| `linux-klp/` | The kernel APKBUILD, config, patches and module split. `aports-sync` is the aports commit it follows. |
+| `build.sh`, `archive.sh` | Build the kernel and keep everything a later livepatch build needs. |
+| `livepatch/` | Livepatch build scripts, the patches, and per-release `series` and `history`. |
+| `linux-klp-livepatch/` | The package that ships the livepatch modules. |
+| `klp-tools/` | `klp`, which loads and reports livepatches on a node. |
+| `install/`, `ansible/` | Node setup. |
+
+## Building the kernel
+
+On an Alpine x86_64 build host with `alpine-sdk`:
+
+```sh
+KERNEL_SIGNING_KEY=/path/to/signing-key.pem ./build.sh
+./archive.sh /path/to/archive
+```
+
+The key signs the kernel's modules, and later every livepatch for that kernel.
+The build tree is about 14 GB; set
+`KLP_SCRATCH` to put it somewhere with room. `archive.sh` keeps the packages, `vmlinux`, the
+config and the build tree for the livepatch builds.
+
+## Building a livepatch
+
+List the patches in `livepatch/releases/<release>/series`, then:
+
+```sh
+KERNEL_SIGNING_KEY=/path/to/signing-key.pem KLP_ARCHIVE=/path/to/archive \
+  livepatch/build-release.sh <release>
+```
+
+`<release>` is the kernel release string, for example `7.3.7-4-klp` (`uname -r` on a node).
+
+Each livepatch module contains every fix to date and loading it replaces an existing one.
+`build-patch.sh` runs the kernel's own `klp-build`, with two gates:
+
+- **Gate A** (`check-orig.sh`): klp-build's rebuild of the original kernel must match the
+  archived build exactly, function by function and section by section. Otherwise the livepatch
+  would be made against a different kernel than the one nodes run.
+- **Gate B**: no change, even through inlining, to a function some task is always inside
+  (`always-on-stack.txt`). Such a livepatch would never finish loading.
+
+## More information
+
+Technical details, source archives, and access to our free livepatching repository is at
+[kernel.nuvoletta.net](https://kernel.nuvoletta.net).
+
+## Licence
+
+GPL-2.0-only. See `LICENSE`.

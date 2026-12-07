@@ -1,0 +1,27 @@
+# Every supported release's current livepatch module; nodes load /usr/lib/klp/$(uname -r).
+# releases.list ("<release> <module>") and the .ko/.txt files are generated beside this file.
+maintainer="Nuvoletta kernel <kernel@nuvoletta.net>"
+pkgname=linux-klp-livepatch
+pkgver=20261204
+pkgrel=3
+pkgdesc="Livepatches for running linux-klp kernels"
+url="https://kernel.nuvoletta.net"
+arch="x86_64"
+license="GPL-2.0-only"
+# The modules are already stripped and signed.
+options="!check !strip !tracedeps"
+depends="klp-tools"
+_releases="$(cat "$startdir"/releases.list 2>/dev/null)"
+source="$(printf '%s\n' "$_releases" | awk 'NF == 2 {print $2 ".ko"; print $2 ".txt"}')"
+
+package() {
+  printf '%s\n' "$_releases" | while read -r _rel _mod; do
+    [ -n "$_rel" ] || continue
+    install -Dm644 "$srcdir/$_mod.ko" "$pkgdir/usr/lib/klp/$_rel/$_mod.ko"
+    install -Dm644 "$srcdir/$_mod.txt" "$pkgdir/usr/lib/klp/$_rel/patches.txt"
+  done
+}
+sha512sums="
+8339d78d296aeb2c2d6bba1c41e8017830c41bda1d8a5de51ba32e6225ae6a8c181623bbfbdd3f1432d9600724b9ce76a4bf89c61190a31eafa5e77de1cead38  klp_7_3_7_4_klp_v2.ko
+37ce6bcb87d9cf5315a97fcc8acd0e3575b63bd6dd3776de8cb6b395acb35a63793303ad410929bd29b327bdcf4fb73db0689cfd404d3b633d9740b25faae64c  klp_7_3_7_4_klp_v2.txt
+"

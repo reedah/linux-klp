@@ -1,0 +1,177 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# klp: apply and report livepatches for the running kernel.
+set -eu
+
+LIBDIR=${KLP_LIBDIR:-/usr/lib/klp}
+SYS=/sys/kernel/livepatch
+STATE=${KLP_STATE:-/var/lib/klp}
+REL=$(uname -r)
+TAINT_E=8192
+MODULES=${KLP_MODULES:-/lib/modules}
+KEEP=$MODULES/.klp-keep
+APK_LOCK=/lib/apk/db/lock
+
+log() {
+  logger -t klp -- "$*" 2>/dev/null || :
+  echo "klp: $*" >&2
+}
+
+available() {
+  for ko in "$LIBDIR/$REL"/*.ko; do
+    [ -f "$ko" ] && echo "$ko"
+  done | tail -n 1
+}
+
+active() {
+  for d in "$SYS"/*/; do
+    [ -f "$d/enabled" ] && [ "$(cat "$d/enabled")" = 1 ] && basename "$d"
+  done
+  return 0
+}
+
+transitioning() {
+  [ "$(cat "$SYS/$1/transition" 2>/dev/null)" = 1 ]
+}
+
+# A marker left from a previous boot means that load never finished.
+check_marker() {
+  [ -f "$STATE/loading" ] || return 0
+  m=$(cat "$STATE/loading")
+  if [ -d "$SYS/$m" ]; then
+    transitioning "$m" || { rm -f "$STATE/loading"; sync; }
+  else
+    mv "$STATE/loading" "$STATE/failed"
+    sync
+    log "$m did not finish loading before the last reboot; not loading it again"
+  fi
+}
+
+apply() {
+  [ -d "$SYS" ] || exit 0
+  mkdir -p "$STATE"
+  exec 9>/run/klp.lock
+  flock 9
+  check_marker
+  ko=$(available)
+  [ -n "$ko" ] || exit 0
+  name=$(basename "$ko" .ko)
+  old=$(active)
+  [ "$old" = "$name" ] && exit 0
+  if [ "$(cat "$STATE/failed" 2>/dev/null)" = "$name" ]; then
+    log "skipping $name: it failed before; remove $STATE/failed to retry"
+    exit 1
+  fi
+
+  taint=$(cat /proc/sys/kernel/tainted)
+  echo "$name" > "$STATE/loading"
+  sync
+  if ! insmod "$ko"; then
+    rm -f "$STATE/loading"
+    log "failed to load $name"
+    exit 1
+  fi
+  if [ $((taint & TAINT_E)) = 0 ] && [ $(($(cat /proc/sys/kernel/tainted) & TAINT_E)) != 0 ]; then
+    log "warning: $name failed signature verification (taint E)"
+  fi
+
+  i=0
+  while transitioning "$name" && [ $i -lt 60 ]; do
+    sleep 1
+    i=$((i + 1))
+  done
+  if transitioning "$name"; then
+    log "$name loaded; transition still in progress, see 'klp status'"
+    exit 0
+  fi
+
+  rm -f "$STATE/loading" "$STATE/failed"
+  sync
+  # Atomic replace has disabled the previous patch; its module can go.
+  for m in $old; do
+    [ -d "$SYS/$m" ] || rmmod "$m" 2>/dev/null || log "could not unload replaced $m"
+  done
+  log "applied $name${old:+ (replaced $old)}"
+}
+
+# Hard links to the running kernel's modules, for when an upgrade deletes them.
+keep() {
+  for d in "$KEEP"/*/ "$MODULES"/*/; do
+    [ -d "$d" ] && [ "$(basename "$d")" != "$REL" ] || continue
+    [ "${d%/*/}" = "$KEEP" ] || [ -f "$d.klp-kept" ] || continue
+    rm -rf "$d"
+  done
+  case $REL in *-klp) ;; *) rmdir "$KEEP" 2>/dev/null || :; return 0 ;; esac
+  [ -d "$MODULES/$REL" ] && [ ! -f "$MODULES/$REL/.klp-kept" ] || return 0
+  mkdir -p "$KEEP"
+  rm -rf "${KEEP:?}/$REL"
+  cp -al "$MODULES/$REL" "$KEEP/$REL"
+}
+
+# Waits for apk to finish, so its own triggers never see the restored modules.
+restore() {
+  [ -d "$KEEP/$REL" ] && [ ! -d "$MODULES/$REL" ] || return 0
+  flock "$APK_LOCK" "$0" restore-now < /dev/null > /dev/null 2>&1 &
+}
+
+restore_now() {
+  [ -d "$KEEP/$REL" ] && [ ! -d "$MODULES/$REL" ] || return 0
+  cp -al "$KEEP/$REL" "$MODULES/$REL"
+  touch "$MODULES/$REL/.klp-kept"
+  log "kept the modules of the running kernel $REL until it is rebooted"
+}
+
+status() {
+  ko=$(available)
+  want=
+  [ -n "$ko" ] && want=$(basename "$ko" .ko)
+  have=$(active)
+  rc=0
+
+  echo "kernel:    $REL"
+  if [ ! -d "$SYS" ]; then
+    echo "livepatch: not supported by this kernel"
+    return 0
+  fi
+  echo "active:    ${have:-none}"
+  echo "available: ${want:-none}"
+  for m in $have; do
+    if transitioning "$m"; then
+      echo "state:     transition in progress"
+      rc=1
+    fi
+  done
+  if [ -n "$want" ] && [ "$want" != "$have" ]; then
+    if [ "$(cat "$STATE/failed" 2>/dev/null)" = "$want" ]; then
+      echo "state:     $want blocked: it did not finish loading before a reboot"
+    else
+      echo "state:     $want not applied"
+    fi
+    rc=1
+  fi
+
+  installed=$(cat /usr/share/kernel/klp/kernel.release 2>/dev/null || :)
+  if [ -n "$installed" ] && [ "$installed" != "$REL" ]; then
+    echo "reboot:    $installed installed"
+  fi
+
+  if [ -n "$want" ] && [ -f "$LIBDIR/$REL/patches.txt" ]; then
+    sed -n 's/^patch: /patch:     /p' "$LIBDIR/$REL/patches.txt"
+  fi
+  return $rc
+}
+
+usage() {
+  echo "usage: klp apply | status | keep | restore" >&2
+  exit 2
+}
+
+[ $# = 1 ] || usage
+case $1 in
+  apply) apply ;;
+  status) status ;;
+  keep) keep ;;
+  restore) restore ;;
+  restore-now) restore_now ;;
+  *) usage ;;
+esac

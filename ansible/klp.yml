@@ -1,0 +1,342 @@
+---
+# Set up linux-klp, a livepatchable Alpine linux-virt kernel. Never reboots.
+#   ansible-playbook -i inventory klp.yml [-e klp_channel=stable -e klp_user=... -e klp_password=...]
+- name: Set up linux-klp
+  hosts: all
+  become: true
+  vars:
+    klp_state: present
+    klp_channel: canary
+    klp_repo: ""
+    klp_user: ""
+    klp_password: ""
+    klp_bootloader: true
+    klp_channel_urls:
+      canary: https://repo.example.invalid/canary
+      testing: https://repo.example.invalid/testing
+      stable: https://repo.example.invalid/stable
+    klp_keys:
+      - name: kernel@terriertech.net-2026.rsa.pub
+        key: |
+          -----BEGIN PUBLIC KEY-----
+          MIICIjANBgkqhkiG9w0BAQEFAAOCAg8AMIICCgKCAgEAnAaK2mjt8CbeB1eiVasz
+          S7B66MzTeqJ+TjkeN1Ugesyt0c21r0oOpd1d/6HAJPoHK2BD+dkUhNw/4u+SoWg2
+          UGG+WUXo3zoMsckIQ9/Ttl/CvlhdwdjKVQjrZa3EHz2MvRNlJ6cqCMd/tXF+mAj9
+          zMD7yKbPyqGbbocpUcKKfe6fj6pRXklqyopwi98xjyvtSVKbeN6kvAEH6TKE/qeA
+          Sfk0mP5bnkKQl4dKCMDQu9O90JXnBqKqzEYoXBZnEbLwqSVyAPE7D1xw+3idn44y
+          orh9gqtUXYauP2P2QPUQOKjpO0wsVVKYXHr73ibNIsq5P1VK2h+Fd5TghZNhdPcr
+          5SaJV5FW+XLbZ8JJepWeeWNGSjnH6YBBN8WNJNG3aUgo+PusLRKcyGy9g0PCBUCD
+          3II46T1bZGj00DEQlC7GYjUyftcRcHYDSlPRe6CgldBBDji4tfnc50moixamjk8j
+          ONswq0k9NuqWeJ/culkJcC7GBEU077yBvuYEZkYCGSQXfOh8FfKdn8oo9TOamJ0y
+          6YJL0cMNjRU6zW7liup1SYwdrfOGdpvNmWP4SyMBfytAeiTboD1W7Bv44NBa01qu
+          YF4S+AynNcpB4N+iCFa0WiYJCybNoxstHSXOAnKb3xuYvNL5YRdT8L3Bmz0rmgDj
+          GeOpxqtM+vXp3Pw+DmUTAo0CAwEAAQ==
+          -----END PUBLIC KEY-----
+      - name: kernel@nuvoletta.net-2027.rsa.pub
+        key: |
+          -----BEGIN PUBLIC KEY-----
+          MIICIjANBgkqhkiG9w0BAQEFAAOCAg8AMIICCgKCAgEA5r7sAP2ZmEYvdiL9ImCL
+          ZfmkdwM0zYLZ56wpBh/jFZdfKND2vUapYUcvLo4+5bBI3m1J8fyQcenCqaPmKToc
+          XRno/r8zhc9ysfaflwoQD8ke8BJ45whSPo8aBq3MvZbqHrg7FKTwDsE+1gM7jpgz
+          b0k5w8a6bti8976oP9w3gATd+C0Rsoi8Q4YDGC5QDxEcMLxKTSmR0R/V+b6e4Ntj
+          p6F/oGK9EH9QNOfbiSmIV/5R72Z+nJiZFFsGEFxBYjeInafEKx8kY2uKtySICooY
+          2IY0rQWuDKTAJZ+KeXnuTFyLrYKBihrciC056m/LS9bH6OlYdsMR7TY+jN0aLc3k
+          Fxmri9/5ma45ibxPApta9R/gg9SCzG/H1nP+jos4xMWCUVJ4gEykknprplgOGF8T
+          /jlqW8RsXkrlgKX8NFsCEfsDYWW0UsMfkf2h+7NZi/1ZC063VLmj7qk+aizuKr/4
+          h95o6MxM3e+j3cmXNwtFKdcgGmFaJ138Sy+BiJnFjz5600K4DcxsxpBST8LXpfP+
+          CAUFVnE6AK7j1U4i0uwJzcBrgI5INafgtt4GloKXJ47oSGfblyAYsWplK6DCr1Oy
+          TM/bpK3xIx8YJE1rQ3XXt+dzw8FlwH0WBdt584QbnCQevw/WVxPtuzwWxxM8TDNR
+          uN7HB3catowLcvktTtEACXcCAwEAAQ==
+          -----END PUBLIC KEY-----
+    klp_url: "{{ klp_repo or klp_channel_urls[klp_channel] }}"
+    klp_repo_line: >-
+      {{ klp_url | regex_replace('^([a-z]+://)', '\1' ~ klp_user ~ ':' ~ klp_password ~ '@')
+         if klp_user else klp_url }}
+    klp_known_repos: >-
+      {{ (klp_channel_urls.values() | list + ([klp_repo] if klp_repo else []))
+         | map('regex_replace', '^[a-z]+://', '') | map('regex_escape') | join('|') }}
+    klp_repo_regexp: "^[a-z]+://([^/@]*@)?({{ klp_known_repos }})/?$"
+    klp_menu:
+      grub:
+        regen: grub-mkconfig -o /boot/grub/grub.cfg
+        conf: /boot/grub/grub.cfg
+        awk: '$1 == "linux" {l = $2} $1 == "initrd" {print l, $NF; exit}'
+      extlinux:
+        regen: update-extlinux
+        conf: /boot/extlinux.conf
+        awk: >-
+          $1 == "LABEL" {d = 0} $1 == "MENU" && $2 == "DEFAULT" {d = 1}
+          d && $1 == "LINUX" {l = $2} d && $1 == "INITRD" {print l, $NF; exit}
+
+  tasks:
+    - name: Check this is an Alpine VM that can run linux-klp
+      ansible.builtin.assert:
+        that:
+          - ansible_facts.distribution == "Alpine"
+          - ansible_facts.distribution_version is version("3.22", ">=")
+          - ansible_facts.architecture == "x86_64"
+          - not (ansible_facts.virtualization_role == "guest" and ansible_facts.virtualization_type in
+              ["lxc", "docker", "podman", "openvz", "container", "systemd-nspawn"])
+          - klp_state in ["present", "absent"]
+          - klp_repo | length > 0 or klp_channel in klp_channel_urls
+          - klp_repo | length > 0 or klp_channel == "canary" or klp_user | length > 0
+        fail_msg: "needs x86_64 Alpine 3.22 or newer in a VM, a known channel, and a user for testing and stable"
+
+    - name: Look for boot loaders
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      loop:
+        - /boot/grub/grub.cfg
+        - /boot/extlinux.conf
+        - /boot/loader/loader.conf
+        - /efi/loader/loader.conf
+        - /boot/efi/loader/loader.conf
+      register: klp_loaders
+
+    - name: Work out the boot loader
+      ansible.builtin.set_fact:
+        klp_found: >-
+          {{ (['grub'] if klp_loaders.results[0].stat.exists else [])
+             + (['extlinux'] if klp_loaders.results[1].stat.exists else [])
+             + (['systemd-boot'] if klp_loaders.results[2:] | selectattr('stat.exists') | list else []) }}
+
+    - name: Only grub or extlinux, and only one
+      ansible.builtin.assert:
+        that: klp_found in [['grub'], ['extlinux']]
+        fail_msg: "found {{ klp_found | join(', ') or 'no boot loader' }}; set klp_bootloader=false to leave it alone"
+      when: klp_bootloader | bool
+
+    - name: Remember the boot loader
+      ansible.builtin.set_fact:
+        klp_boot: "{{ klp_found[0] if klp_bootloader | bool else 'none' }}"
+
+    - name: Look for a stock kernel to fall back on
+      ansible.builtin.command: apk info -e linux-virt linux-lts
+      register: klp_stock
+      changed_when: false
+      failed_when: false
+
+    - name: Set up
+      when: klp_state == "present"
+      block:
+        - name: Install the repository keys
+          ansible.builtin.copy:
+            content: "{{ item.key }}"
+            dest: "/etc/apk/keys/{{ item.name }}"
+            mode: "0644"
+          loop: "{{ klp_keys }}"
+          loop_control:
+            label: "{{ item.name }}"
+
+        - name: Check the repository can be read
+          ansible.builtin.command: apk update -q --repositories-file /dev/null --repository {{ klp_repo_line | quote }}
+          changed_when: false
+          no_log: true
+
+        - name: Add the repository
+          ansible.builtin.lineinfile:
+            path: /etc/apk/repositories
+            regexp: "{{ klp_repo_regexp }}"
+            line: "{{ klp_repo_line }}"
+          no_log: true
+
+        - name: Save the settings for install.sh
+          ansible.builtin.copy:
+            dest: /etc/conf.d/klp
+            mode: "0600"
+            content: |
+              # Written by the klp installer, which reads it again on the next run.
+              KLP_CHANNEL='{{ klp_channel }}'
+              KLP_REPO='{{ klp_repo }}'
+              KLP_USER='{{ klp_user }}'
+              KLP_PASSWORD='{{ klp_password }}'
+              KLP_BOOTLOADER='{{ "yes" if klp_bootloader | bool else "no" }}'
+          no_log: true
+
+        - name: Install linux-klp and its livepatches
+          ansible.builtin.command: >-
+            apk add -U --upgrade linux-klp linux-klp-livepatch klp-tools-openrc
+            {{ '' if klp_stock.stdout_lines else 'linux-virt' }}
+          register: klp_add
+          changed_when: klp_add.stdout is search("Installing|Upgrading")
+          notify: Update the boot loader
+
+        - name: Check for the klp initramfs
+          ansible.builtin.stat:
+            path: /boot/initramfs-klp
+          register: klp_initramfs
+
+        # Some cloud images lose the install scripts of their packages, so triggers never run.
+        - name: Find the boot loader packages
+          ansible.builtin.command: apk info -e grub syslinux
+          register: klp_loader_pkgs
+          changed_when: false
+          failed_when: false
+
+        - name: Restore the apk triggers that build the initramfs
+          ansible.builtin.command: "apk fix mkinitfs kmod {{ klp_loader_pkgs.stdout_lines | join(' ') }}"
+          when: not klp_initramfs.stat.exists
+
+        - name: Check again for the klp initramfs
+          ansible.builtin.stat:
+            path: /boot/initramfs-klp
+          register: klp_initramfs
+
+        - name: Without an initramfs linux-klp cannot boot
+          ansible.builtin.assert:
+            that: klp_initramfs.stat.exists
+            fail_msg: "no /boot/initramfs-klp; the boot loader was left alone"
+
+        - name: Make the klp kernel grub's default entry
+          ansible.builtin.lineinfile:
+            path: /etc/default/grub
+            regexp: "^{{ item.key }}="
+            line: "{{ item.key }}={{ item.value }}"
+          loop:
+            - {key: GRUB_TOP_LEVEL, value: '"/boot/vmlinuz-klp"'}
+            - {key: GRUB_DEFAULT, value: "0"}
+          when: klp_boot == "grub"
+          notify: Update the boot loader
+
+        - name: Make the klp kernel extlinux's default entry
+          ansible.builtin.lineinfile:
+            path: /etc/update-extlinux.conf
+            regexp: "^default="
+            line: default=klp
+          when: klp_boot == "extlinux"
+          notify: Update the boot loader
+
+        - name: Apply livepatches at boot
+          ansible.builtin.service:
+            name: klp
+            enabled: true
+            runlevel: boot
+
+    - name: Remove
+      when: klp_state == "absent"
+      block:
+        - name: Keep a kernel to boot
+          ansible.builtin.assert:
+            that: klp_stock.stdout | length > 0
+            fail_msg: "install linux-virt first: without it there is no kernel left to boot"
+
+        - name: Stop applying livepatches at boot
+          ansible.builtin.command: rc-update del klp boot
+          register: klp_rc
+          changed_when: klp_rc.rc == 0
+          failed_when: false
+
+        - name: Find the klp packages
+          ansible.builtin.command: grep -xE 'linux-klp(-[a-z-]+)?|klp-tools(-openrc)?' /etc/apk/world
+          register: klp_world
+          changed_when: false
+          failed_when: false
+
+        - name: Remove the packages
+          ansible.builtin.command: "apk del {{ klp_world.stdout_lines | join(' ') }}"
+          when: klp_world.stdout_lines | length > 0
+
+        - name: Remove the repository
+          ansible.builtin.lineinfile:
+            path: /etc/apk/repositories
+            regexp: "{{ klp_repo_regexp }}"
+            state: absent
+          no_log: true
+
+        - name: Remove the keys and settings
+          ansible.builtin.file:
+            path: "{{ item }}"
+            state: absent
+          loop: "{{ klp_keys | map(attribute='name') | map('regex_replace', '^', '/etc/apk/keys/') | list + ['/etc/conf.d/klp'] }}"
+
+        - name: Restore grub's entry order
+          ansible.builtin.lineinfile:
+            path: /etc/default/grub
+            regexp: '^GRUB_TOP_LEVEL="/boot/vmlinuz-klp"$'
+            state: absent
+          when: klp_boot == "grub"
+          notify: Update the boot loader
+
+        - name: Restore extlinux's default entry
+          ansible.builtin.lineinfile:
+            path: /etc/update-extlinux.conf
+            regexp: "^default="
+            line: "default={{ 'virt' if 'linux-virt' in klp_stock.stdout_lines else 'lts' }}"
+          when: klp_boot == "extlinux"
+          notify: Update the boot loader
+
+    - name: Update the boot loader now
+      ansible.builtin.meta: flush_handlers
+
+    - name: Check the boot loader's default entry
+      when: klp_boot != "none" and klp_state == "present"
+      block:
+        - name: Read the default entry
+          ansible.builtin.command: "awk {{ klp_menu[klp_boot].awk | quote }} {{ klp_menu[klp_boot].conf }}"
+          register: klp_entry
+          changed_when: false
+
+        - name: Regenerate the boot menu if an earlier run stopped before doing so
+          ansible.builtin.command: "{{ klp_menu[klp_boot].regen }}"
+          when: klp_entry.stdout is not search("vmlinuz-klp .*initramfs-klp$")
+
+        - name: Read the default entry again
+          ansible.builtin.command: "awk {{ klp_menu[klp_boot].awk | quote }} {{ klp_menu[klp_boot].conf }}"
+          register: klp_entry
+          changed_when: false
+
+        - name: Check it boots the klp kernel
+          ansible.builtin.assert:
+            that: klp_entry.stdout is search("vmlinuz-klp .*initramfs-klp$")
+            fail_msg: "the default entry boots {{ klp_entry.stdout }}, not the klp kernel"
+      rescue:
+        - name: Put back the old grub default
+          ansible.builtin.lineinfile:
+            path: /etc/default/grub
+            regexp: "^GRUB_TOP_LEVEL="
+            state: absent
+          when: klp_boot == "grub"
+          notify: Update the boot loader
+
+        - name: Put back the old extlinux default
+          ansible.builtin.lineinfile:
+            path: /etc/update-extlinux.conf
+            regexp: "^default="
+            line: "default={{ 'virt' if 'linux-virt' in klp_stock.stdout_lines else 'lts' }}"
+          when: klp_boot == "extlinux"
+          notify: Update the boot loader
+
+        - name: Update the boot loader
+          ansible.builtin.meta: flush_handlers
+
+        - name: Stop here
+          ansible.builtin.fail:
+            msg: "the klp kernel was not the default entry ({{ klp_entry.stdout | default('') }}); the old default was restored"
+
+    - name: Read the installed klp kernel
+      ansible.builtin.slurp:
+        src: /usr/share/kernel/klp/kernel.release
+      register: klp_installed
+      when: klp_state == "present"
+
+    - name: Show the livepatch status
+      ansible.builtin.command: klp status
+      register: klp_status
+      changed_when: false
+      failed_when: false
+      when: klp_state == "present"
+
+    - name: Report
+      ansible.builtin.debug:
+        msg: >-
+          {{ 'running ' ~ ansible_facts.kernel ~ ', installed ' ~ (klp_installed.content | b64decode | trim)
+             ~ ('' if ansible_facts.kernel == (klp_installed.content | b64decode | trim)
+                else ': reboot to start it, and if uname -r does not then end in -klp, the VM boots a kernel of its own') ~ '. '
+             ~ klp_status.stdout_lines | join('; ')
+             if klp_state == 'present' else 'removed' ~ ('; reboot to leave the klp kernel' if ansible_facts.kernel is search('-klp$') else '') }}
+
+  handlers:
+    - name: Update the boot loader
+      ansible.builtin.command: "{{ klp_menu[klp_boot].regen }}"
+      changed_when: true
+      when: klp_boot != "none"

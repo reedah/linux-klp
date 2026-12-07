@@ -1,0 +1,17 @@
+# Functions some task is always inside; a livepatch must not change them.
+__schedule
+schedule
+schedule_idle
+do_idle
+cpu_startup_entry
+cpuidle_idle_call
+default_idle_call
+kthread
+worker_thread
+rescuer_thread
+smpboot_thread_fn
+rcu_gp_kthread
+kswapd
+do_syscall_64
+syscall_exit_to_user_mode
+irqentry_exit

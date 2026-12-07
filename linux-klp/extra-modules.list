@@ -1,0 +1,30 @@
+# Directories under kernel/ whose modules go to linux-klp-extra-modules, not
+# linux-klp. Every module that depends on one of these goes too (split-modules.py).
+# Add a directory only after checking no node loads anything from it.
+# (The virt config already leaves out media, wireless and Bluetooth.)
+
+# Graphics, sound, USB
+drivers/gpu
+sound
+drivers/usb
+
+# Filesystems no node uses: cluster, flash, Windows, legacy and niche.
+# Filesystems nodes use or plausibly could (ext4, btrfs, xfs, NFS, SMB, FUSE,
+# overlay, squashfs, erofs, 9p, vfat, isofs, udf, nls) stay in core.
+fs/ocfs2
+fs/dlm
+fs/gfs2
+fs/ceph
+net/ceph
+fs/f2fs
+fs/ntfs
+fs/ntfs3
+fs/nilfs2
+fs/jfs
+fs/ufs
+fs/ext2
+fs/exfat
+fs/ecryptfs
+fs/vboxsf
+fs/romfs
+fs/cramfs

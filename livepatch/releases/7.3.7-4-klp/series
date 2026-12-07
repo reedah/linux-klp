@@ -1,0 +1,2 @@
+0001-net-initialize-sk_peer_lock-in-cloned-sockets.patch  # proof of concept, mainline ff73a2bb55
+0002-net-skbuff-don-t-BUG-on-a-missing-head_frag-in-skb_zerocopy.patch  # replace test, mainline 433380f5ab

@@ -1,0 +1,15 @@
+#!/sbin/openrc-run
+
+description="Apply livepatches for the running kernel"
+
+depend() {
+  need sysfs
+  after modules localmount
+}
+
+start() {
+  ebegin "Applying livepatches"
+  /usr/sbin/klp keep
+  /usr/sbin/klp apply
+  eend $?
+}

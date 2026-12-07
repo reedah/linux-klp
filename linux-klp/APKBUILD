@@ -1,0 +1,166 @@
+# Alpine's main/linux-lts cut down to one x86_64 flavor with livepatch support.
+# Modules are signed with KERNEL_SIGNING_KEY; the build refuses to run without it.
+
+_flavor=klp
+pkgname=linux-$_flavor
+pkgver=7.3.7
+_kernver=${pkgver%.*}
+pkgrel=4
+pkgdesc="Linux kernel with livepatch support (Alpine virt config + LIVEPATCH)"
+url="https://www.kernel.org"
+depends="initramfs-generator"
+_depends_dev="perl gmp-dev mpc1-dev mpfr-dev elfutils-dev bash flex bison zstd"
+makedepends="$_depends_dev sed installkernel bc linux-headers openssl-dev>3 mawk
+  diffutils elfutils findutils grep zstd python3 gcc>=13.1.1_git20230624 cpio
+  xxhash-dev"
+options="!strip !check"
+arch="x86_64"
+license="GPL-2.0-only"
+source="patch-$pkgver.patch.xz::https://cdn.kernel.org/pub/linux/kernel/v${pkgver%%.*}.x/patch-$pkgver.xz
+  https://cdn.kernel.org/pub/linux/kernel/v${pkgver%%.*}.x/linux-$_kernver.tar.xz
+  0002-x86-Compress-vmlinux-with-zstd-19-instead-of-22.patch
+  0003-kexec-add-kexec_load_disabled-boot-option.patch
+  0004-objtool-respect-AWK-setting.patch
+  0001-x86-CPU-AMD-avoid-printing-reset-reasons-on-Xen-domU.patch
+  0006-FROMLIST-x86-tools-Scope-uapi-include-dirs-to-vdso2c.patch
+  0007-FROMLIST-resolve_btfids-preserve-tag-and-parameter-n.patch
+  klp.x86_64.config
+  extra-modules.list
+  core-modules.list
+  split-modules.py
+  "
+subpackages="$pkgname-dev:_dev $pkgname-extra-modules:_extra"
+builddir="$srcdir"/linux-$_kernver
+_kbuild="$srcdir"/build-$_flavor.$CARCH
+
+prepare() {
+  default_prepare
+  rm -f localversion*
+}
+
+set_kbuild_timestamp() {
+  export KBUILD_BUILD_TIMESTAMP="$(date '+%Y-%m-%d %H:%M:%S' -u${SOURCE_DATE_EPOCH:+d @$SOURCE_DATE_EPOCH})"
+}
+
+build() {
+  unset LDFLAGS CFLAGS CPPFLAGS CXXFLAGS
+  set_kbuild_timestamp
+  [ -f "$KERNEL_SIGNING_KEY" ] || die "KERNEL_SIGNING_KEY must point to the module signing key (.pem)"
+
+  mkdir -p "$_kbuild"
+  echo "-$pkgrel-$_flavor" > "$_kbuild"/localversion-alpine
+  cp "$srcdir"/$_flavor.$CARCH.config "$_kbuild"/.config
+  msg "Configuring $_flavor kernel"
+  make -C "$builddir" O="$_kbuild" ARCH=x86 olddefconfig
+  sed -i -e "s:^CONFIG_MODULE_SIG_KEY=.*:CONFIG_MODULE_SIG_KEY=\"$KERNEL_SIGNING_KEY\":" "$_kbuild"/.config
+  for _o in LIVEPATCH KLP_BUILD FUNCTION_TRACER DYNAMIC_FTRACE_WITH_REGS KALLSYMS_ALL MODULE_SIG; do
+    grep -q "^CONFIG_$_o=y" "$_kbuild"/.config || die "CONFIG_$_o did not survive olddefconfig"
+  done
+  # klp-build refuses these (validate_config).
+  for _o in GCC_PLUGIN_LATENT_ENTROPY GCC_PLUGIN_RANDSTRUCT LD_DEAD_CODE_DATA_ELIMINATION; do
+    grep -q "^CONFIG_$_o=y" "$_kbuild"/.config && die "CONFIG_$_o is set; klp-build cannot patch this kernel"
+  done
+
+  cd "$_kbuild"
+  # Same code generation as klp-build, so its rebuild matches the shipped vmlinux.
+  make ARCH=x86 \
+    CC="${CC:-gcc}" \
+    KCFLAGS="-ffunction-sections -fdata-sections" \
+    AWK="${AWK:-mawk}" \
+    KBUILD_BUILD_VERSION="$((pkgrel + 1 ))-Alpine"
+}
+
+package() {
+  set_kbuild_timestamp
+  cd "$_kbuild"
+  local _abi_release="$(make -s kernelrelease)"
+  cp Module.symvers Module.symvers.backup
+
+  mkdir -p "$pkgdir"/boot "$pkgdir"/lib/modules
+  make modules_install install \
+    ARCH=x86 \
+    INSTALL_MOD_PATH="$pkgdir" \
+    INSTALL_MOD_STRIP=1 \
+    INSTALL_PATH="$pkgdir"/boot
+
+  cp Module.symvers.backup Module.symvers
+
+  rm -f "$pkgdir"/lib/modules/"$_abi_release"/build \
+    "$pkgdir"/lib/modules/"$_abi_release"/source
+  rm -rf "$pkgdir"/lib/firmware
+
+  install -D -m644 include/config/kernel.release \
+    "$pkgdir"/usr/share/kernel/$_flavor/kernel.release
+
+  ln -sf /boot/vmlinuz-"$_flavor" \
+    "$pkgdir"/lib/modules/"$_abi_release"/vmlinuz
+}
+
+_extra() {
+  local _abi_release="$(cat "$pkgdir"/usr/share/kernel/$_flavor/kernel.release)"
+  pkgdesc="Graphics, sound, USB and uncommon filesystem modules for the $_flavor kernel"
+  depends="$pkgname=$pkgver-r$pkgrel"
+  python3 "$srcdir"/split-modules.py \
+    "$pkgdir"/lib/modules/"$_abi_release" \
+    "$subpkgdir"/lib/modules/"$_abi_release" \
+    "$srcdir"/extra-modules.list "$srcdir"/core-modules.list
+  depmod -b "$pkgdir" "$_abi_release"
+}
+
+_dev() {
+  local _abi_release="$(make -C "$_kbuild" -s kernelrelease)"
+  pkgdesc="Headers and script for third party modules for $_flavor kernel"
+  depends="$_depends_dev"
+  local dir="$subpkgdir"/usr/src/linux-headers-"$_abi_release"
+  set_kbuild_timestamp
+
+  mkdir -p "$dir"
+  cp -a "$_kbuild"/.config "$_kbuild"/localversion-alpine "$dir"/
+  install -D -t "$dir"/certs "$_kbuild"/certs/signing_key.x509 || :
+
+  make -C "$builddir" \
+    O="$dir" \
+    ARCH=x86 \
+    AWK="${AWK:-mawk}" \
+    prepare modules_prepare scripts
+
+  rm "$dir"/Makefile "$dir"/source
+
+  cd "$builddir"
+  find .  -path './include/*' -prune \
+    -o -path './scripts/*' -prune -o -type f \
+    \( -name 'Makefile*' -o -name 'Kconfig*' -o -name 'Kbuild*' -o \
+       -name '*.sh' -o -name '*.pl' -o -name '*.lds' -o -name 'Platform' \) \
+    -print | cpio -pdm "$dir"
+
+  cp -a scripts include "$dir"
+
+  find "arch/x86" "tools/include" "tools/arch/x86" -type f -path '*/include/*' \
+    -print | cpio -pdm "$dir"
+
+  install -Dm644 "$_kbuild"/Module.symvers "$dir"/Module.symvers
+
+  msg "Removing documentation..."
+  rm -r "$dir"/Documentation
+  sed -i -e '/Documentation/d' "$dir"/Kconfig
+  find "$dir" -type f \( -name '*.o' -o -name '*.cmd' \) -exec rm -v -- {} +
+
+  mkdir -p "$subpkgdir"/lib/modules/"$_abi_release"
+  ln -sf /usr/src/linux-headers-"$_abi_release" \
+    "$subpkgdir"/lib/modules/"$_abi_release"/build
+}
+
+sha512sums="
+58b4b038541925c7fec0569162007e2061edcdb8fece582247b4691766da35ca3e7aa91043b33d686dc15347a134a2990e6cd521595e96e242a7acf87370be72  patch-7.3.7.patch.xz
+14b99ea7cc2adc0798a183ac5f3e184587f2496c3b2d1d53b625574389891c69e8be375b5d03875fe859b09ac9314aa15da604087274ba815671135bd6a0e590  linux-7.3.tar.xz
+13de75abaf01ff80be191f80af647f55af6056068aa8e9557de4a3b45d2c6669d7c9c8d3bf5ee67254839988ddf8674a203555fd4d41f56eb3bfabb1a230b8f5  0002-x86-Compress-vmlinux-with-zstd-19-instead-of-22.patch
+72a61f9d24d61948e040b7ff3982e9895d6b3cff92bd8c67bfef74507f8178b863365f6dcdad4e083ca6aae173f02da4df75857269c01ecb7724390e081222cd  0003-kexec-add-kexec_load_disabled-boot-option.patch
+38f1947531389a83fd41d7827c10b1bc563f219331f3dd65df8df1ad5f7323f79415bba481e5a2bbd80ff0edb4699c6cfc612f6447061801c5a0993a74167875  0004-objtool-respect-AWK-setting.patch
+4e72af8e77a555d2a850837b64a525a51d5d118048584dc3ea0d0e8620bb56bf56b69a94aa67dac879b841c9ba033e33d94610da0028fde7b6602ad2fe63f02f  0001-x86-CPU-AMD-avoid-printing-reset-reasons-on-Xen-domU.patch
+55f0045f3dfb3ea71c32cde95e219ae41674219dee677d19841a509ace5337919b974feb2ae47c89b4f3de769bf35eef3a7c13364ecf37c693db8d0702259312  0006-FROMLIST-x86-tools-Scope-uapi-include-dirs-to-vdso2c.patch
+84df2d6df9524925a973f401e2a27faf23533bf9f99445570d925936bbbc3d54cf7f5673724a1c7e19b4e89ba765dd1bf06e0a972f1b7032c2f37a846ca598da  0007-FROMLIST-resolve_btfids-preserve-tag-and-parameter-n.patch
+01ffbde363ce2df8a8fdc83333908c02d14c80a56bf5b9c5c7bb95ab4cea8bd303ad83b88b8afb6e19b53e258cecef2bbec200f006079a39f12c2895d59a6f24  klp.x86_64.config
+b234764b87fbddaf571d440f9f3804f196d21bd7b58b0c0b2a652666e0425da578dc6b86c22770d78a2903007eab3faebd8c00b01bde775b18bfceb5b06f2895  extra-modules.list
+e6e78d28884d109e8d0e40d3028d43ea75fbd1437a3216073850498e93eeb091551f747d46ce381732b3548e4718e171c84f7e61b5b75c97d82c9d77a8e08aa4  core-modules.list
+1f7282b251ba4172b8c6bdd95eb6ecc8ee5de19b8d68f547a748e8abc7d3b4e2042f0a3c28c238270a4dfb09ae38529e439ac79a75b0ba65e6f9910862dfd549  split-modules.py
+"
