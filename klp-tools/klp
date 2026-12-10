@@ -6,11 +6,17 @@ set -eu
 LIBDIR=${KLP_LIBDIR:-/usr/lib/klp}
 SYS=/sys/kernel/livepatch
 STATE=${KLP_STATE:-/var/lib/klp}
-REL=$(uname -r)
+REL=${KLP_RELEASE:-$(uname -r)}
 TAINT_E=8192
 MODULES=${KLP_MODULES:-/lib/modules}
 KEEP=$MODULES/.klp-keep
 APK_LOCK=/lib/apk/db/lock
+VERSION=dev
+MITIGATIONS=${KLP_MITIGATIONS:-/usr/share/klp/mitigations.tsv}
+IGNORE=${KLP_MITIGATIONS_IGNORE:-/etc/klp/mitigations.ignore}
+PROC=${KLP_PROC:-/proc}
+MODPROBE_D=${KLP_MODPROBE_D:-/etc/modprobe.d}
+SYSCTL_D=${KLP_SYSCTL_D:-/etc/sysctl.d}
 
 log() {
   logger -t klp -- "$*" 2>/dev/null || :
@@ -128,6 +134,7 @@ status() {
   have=$(active)
   rc=0
 
+  echo "klp-tools: $VERSION"
   echo "kernel:    $REL"
   if [ ! -d "$SYS" ]; then
     echo "livepatch: not supported by this kernel"
@@ -155,21 +162,235 @@ status() {
     echo "reboot:    $installed installed"
   fi
 
+  if [ -f "$MITIGATIONS" ]; then
+    n=$(check_mitigations 2>/dev/null | grep -c ': NEEDED\|: NOT CHECKABLE') || :
+    [ "$n" = 0 ] || echo "mitigate:  $n needed, see 'klp check-mitigations'"
+  fi
+
   if [ -n "$want" ] && [ -f "$LIBDIR/$REL/patches.txt" ]; then
     sed -n 's/^patch: /patch:     /p' "$LIBDIR/$REL/patches.txt"
   fi
   return $rc
 }
 
+# 7.3.7-4-klp -> 7.3.7-r4, for apk version -t.
+relkey() {
+  echo "$1" | sed -n 's/^\([0-9][0-9.]*\)-\([0-9]*\)-klp$/\1-r\2/p'
+}
+
+# An entry applies to a listed kernel, or to any older one.
+applies() {
+  case ",$2," in *",$REL,"*) return 0 ;; esac
+  a=$(relkey "$REL")
+  b=$(relkey "$1")
+  [ -n "$a" ] && [ -n "$b" ] && [ "$(apk version -t "$a" "$b")" = "<" ]
+}
+
+check_one() {
+  case $1 in
+    module:*)
+      m=$(echo "${1#module:}" | tr - _)
+      ! grep -q "^$m " "$PROC/modules"
+      ;;
+    sysctl:*)
+      kv=${1#sysctl:}
+      k=$(echo "${kv%%=*}" | tr . /)
+      [ "$(tr -s ' \t' '  ' 2>/dev/null < "$PROC/sys/$k")" = "${kv#*=}" ]
+      ;;
+    *) return 1 ;;
+  esac
+}
+
+ignored() {
+  grep -q "^$1\([[:space:]]\|$\)" "$IGNORE" 2>/dev/null
+}
+
+details() {
+  awk -v c="$1:" '$1 == c {p = 1} p && /^$/ {exit} p' "${MITIGATIONS%.tsv}.txt" 2>/dev/null || :
+}
+
+apply_one() {
+  case $2 in
+    module:*)
+      m=${2#module:}
+      f=$MODPROBE_D/klp-$1.conf
+      mkdir -p "$MODPROBE_D"
+      grep -qx "install $m /bin/false" "$f" 2>/dev/null || echo "install $m /bin/false" >> "$f"
+      mu=$(echo "$m" | tr - _)
+      if grep -q "^$mu " "$PROC/modules"; then
+        rmmod "$mu" 2>/dev/null || { echo "$1: $m is in use, so it stays loaded until a reboot"; return 1; }
+      fi
+      ;;
+    sysctl:*)
+      kv=${2#sysctl:}
+      k=${kv%%=*}
+      p=$PROC/sys/$(echo "$k" | tr . /)
+      f=$SYSCTL_D/90-klp-$1.conf
+      [ -f "$p" ] || { echo "$1: this kernel has no sysctl $k"; return 1; }
+      mkdir -p "$SYSCTL_D"
+      grep -q "^$k = " "$f" 2>/dev/null ||
+        printf '# was: %s = %s\n%s = %s\n' "$k" "$(tr -s ' \t' '  ' < "$p")" "$k" "${kv#*=}" >> "$f"
+      echo "${kv#*=}" > "$p" 2>/dev/null || { echo "$1: could not set $k"; return 1; }
+      ;;
+    *) return 1 ;;
+  esac
+}
+
+mitigate() {
+  yes=
+  what=
+  for a in "$@"; do
+    case $a in
+      -y) yes=1 ;;
+      all | CVE-[0-9]*-[0-9]*) what=$a ;;
+      *) usage ;;
+    esac
+  done
+  [ -n "$what" ] || usage
+  if [ ! -f "$MITIGATIONS" ]; then
+    echo "no $MITIGATIONS: install klp-mitigations"
+    return 1
+  fi
+  rc=0
+  found=
+  tab=$(printf '\t')
+  ifs=$IFS
+  while IFS=$tab read -r cve newest fixed aff checks title; do
+    [ -n "$cve" ] && applies "$newest" "$aff" || continue
+    [ "$what" = all ] || [ "$what" = "$cve" ] || continue
+    found=1
+    if [ "$what" = all ] && ignored "$cve"; then
+      echo "$cve: ignored ($IGNORE)"
+      continue
+    fi
+    details "$cve"
+    if [ "$checks" = - ]; then
+      echo "$cve: klp cannot apply this one; do it by hand as described"
+      rc=1
+      continue
+    fi
+    if [ -z "$yes" ]; then
+      printf 'Apply the %s mitigation? [y/N] ' "$cve"
+      read -r ans < /dev/tty || ans=
+      case $ans in y | Y | yes) ;; *) echo "$cve: skipped"; continue ;; esac
+    fi
+    ok=1
+    set -f
+    IFS=,
+    for c in $checks; do
+      case $c in
+        sysctl:*)
+          k=${c#sysctl:}
+          k=${k%%=*}
+          [ -f "$PROC/sys/$(echo "$k" | tr . /)" ] || { echo "$cve: this kernel has no sysctl $k; nothing applied"; ok=0; }
+          ;;
+      esac
+    done
+    for c in $checks; do
+      [ $ok = 1 ] || break
+      IFS=$ifs
+      apply_one "$cve" "$c" || ok=0
+    done
+    IFS=$ifs
+    set +f
+    if [ $ok = 1 ]; then
+      echo "$cve: applied; 'klp unmitigate $cve' undoes it"
+    else
+      rc=1
+    fi
+  done < "$MITIGATIONS"
+  [ -n "$found" ] || echo "$what: not needed on $REL"
+  return $rc
+}
+
+unmitigate() {
+  case ${1:-} in CVE-[0-9]*-[0-9]*) ;; *) usage ;; esac
+  undone=
+  if [ -f "$MODPROBE_D/klp-$1.conf" ]; then
+    rm -f "$MODPROBE_D/klp-$1.conf"
+    undone=1
+  fi
+  f=$SYSCTL_D/90-klp-$1.conf
+  if [ -f "$f" ]; then
+    sed -n 's/^# was: \([^ ]*\) = \(.*\)$/\1 \2/p' "$f" | while read -r k v; do
+      echo "$v" > "$PROC/sys/$(echo "$k" | tr . /)" 2>/dev/null || echo "$1: could not restore $k to $v"
+    done
+    rm -f "$f"
+    undone=1
+  fi
+  if [ -n "$undone" ]; then
+    echo "$1: undone"
+  else
+    echo "$1: klp applied nothing for it"
+    return 1
+  fi
+}
+
+check_mitigations() {
+  if [ ! -f "$MITIGATIONS" ]; then
+    echo "no $MITIGATIONS: install klp-mitigations"
+    return 1
+  fi
+  rc=0
+  seen=
+  tab=$(printf '\t')
+  ifs=$IFS
+  while IFS=$tab read -r cve newest fixed aff checks title; do
+    [ -n "$cve" ] && applies "$newest" "$aff" || continue
+    seen="$seen $cve "
+    [ "$fixed" = - ] && fixed="a kernel with the fix"
+    if ignored "$cve"; then
+      echo "$cve: ignored ($IGNORE)"
+      continue
+    fi
+    if [ "$checks" = - ]; then
+      echo "$cve: NOT CHECKABLE: apply it by hand, then list it in $IGNORE ($title)"
+      rc=1
+      continue
+    fi
+    ok=1
+    set -f
+    IFS=,
+    for c in $checks; do
+      IFS=$ifs
+      check_one "$c" || ok=0
+    done
+    IFS=$ifs
+    set +f
+    if [ $ok = 1 ]; then
+      echo "$cve: mitigated until you run $fixed ($title)"
+    else
+      echo "$cve: NEEDED until you run $fixed ($title)"
+      rc=1
+    fi
+  done < "$MITIGATIONS"
+  [ -n "$seen" ] || echo "none needed for $REL"
+  if [ -f "$IGNORE" ]; then
+    for c in $(sed -n 's/^\(CVE-[0-9]*-[0-9]*\).*/\1/p' "$IGNORE"); do
+      case $seen in *" $c "*) ;; *) echo "note: $IGNORE lists $c, which $REL does not need" ;; esac
+    done
+  fi
+  for c in $(ls "$MODPROBE_D" "$SYSCTL_D" 2>/dev/null | sed -n 's/^\(90-\)\{0,1\}klp-\(CVE-[0-9]*-[0-9]*\)\.conf$/\2/p' | sort -u); do
+    case $seen in *" $c "*) ;; *) echo "note: $REL does not need $c; 'klp unmitigate $c' undoes it" ;; esac
+  done
+  [ -n "$seen" ] && echo "details: ${MITIGATIONS%.tsv}.txt"
+  return $rc
+}
+
 usage() {
-  echo "usage: klp apply | status | keep | restore" >&2
+  echo "usage: klp apply | status | check-mitigations | mitigate [-y] <CVE>|all | unmitigate <CVE> | keep | restore" >&2
   exit 2
 }
 
+case ${1:-} in
+  mitigate) shift; mitigate "$@"; exit ;;
+  unmitigate) [ $# = 2 ] || usage; unmitigate "$2"; exit ;;
+esac
 [ $# = 1 ] || usage
 case $1 in
   apply) apply ;;
   status) status ;;
+  check-mitigations) check_mitigations ;;
   keep) keep ;;
   restore) restore ;;
   restore-now) restore_now ;;

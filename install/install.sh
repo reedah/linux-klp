@@ -133,10 +133,14 @@ extlinux_on() {
   update-extlinux 2>&1 | grep -v "^/boot is device" >&2 || :
 }
 
+stock_kernel() {
+  apk info -e linux-virt linux-lts linux-edge 2>/dev/null | head -n 1
+}
+
 extlinux_off() {
-  flavor=virt
-  apk info -e linux-virt >/dev/null 2>&1 || flavor=lts
-  conf_set "$EXTLINUX" default "$flavor"
+  flavor=$(stock_kernel)
+  [ -n "$flavor" ] || { say "no stock kernel: extlinux's default left as it is"; return 0; }
+  conf_set "$EXTLINUX" default "${flavor#linux-}"
   update-extlinux 2>&1 | grep -v "^/boot is device" >&2 || :
 }
 
@@ -168,9 +172,8 @@ EOF
 }
 
 do_install() {
-  stock=linux-virt
-  [ -z "$(apk info -e linux-virt linux-lts 2>/dev/null || :)" ] || stock=''
-  [ -z "$stock" ] || say "no stock kernel to fall back on; adding linux-virt"
+  [ -n "$(stock_kernel)" ] ||
+    say "warning: no stock kernel (linux-virt, -lts or -edge), so none to boot if linux-klp fails"
   boot=none
   [ "$KLP_BOOTLOADER" = no ] || boot=$(find_bootloader)
   for k in $KEYS; do key "$k" > "/etc/apk/keys/$k"; done
@@ -179,7 +182,7 @@ do_install() {
   [ -z "$old_line" ] || [ "$old_line" = "$new_line" ] || drop_line "$old_line"
   grep -qxF "$new_line" "$REPOS" || echo "$new_line" >> "$REPOS"
   save_conf
-  apk add -U --upgrade linux-klp linux-klp-livepatch klp-tools-openrc $stock
+  apk add -U --upgrade linux-klp linux-klp-livepatch klp-tools-openrc
   # Some cloud images lose the install scripts of their packages, so triggers never run.
   if [ ! -s /boot/initramfs-klp ]; then
     say "apk triggers did not run; reinstalling the packages that own them"
@@ -204,12 +207,13 @@ do_install() {
     klp status || :
   else
     say "installed $installed; reboot to start it (running $running)"
-    say "if uname -r does not end in -klp after the reboot, the VM boots a kernel of its own"
+    say "after the reboot, uname -r should end in -klp"
+    say "if it does not, the VM ignored the on-disk kernel"
   fi
 }
 
 do_remove() {
-  [ -n "$(apk info -e linux-virt linux-lts 2>/dev/null || :)" ] ||
+  [ -n "$(stock_kernel)" ] ||
     die "add linux-virt first: without it there is no kernel left to boot"
   boot=none
   [ "$KLP_BOOTLOADER" = no ] || boot=$(find_bootloader)

@@ -49,6 +49,7 @@ grep -E 'changed function|new function|SUCCESS' "$log" || :
 stuck=$(grep -oE 'changed function: \S+' "$log" | awk '{sub(/\..*/, "", $3); print $3}' | sort -u \
   | grep -Fxf <(grep -v '^#' "$here/always-on-stack.txt") || :)
 [ -z "$stuck" ] || { rm -f "$w/out/$name.ko"; echo "refused: changes always-on-stack function(s): $stuck" >&2; exit 3; }
+"$here/check-ftrace.sh" "$w/linux/klp-tmp" "$log" || { rm -f "$w/out/$name.ko"; exit 3; }
 
 "$here/check-orig.sh" "$arch" "$w/linux/klp-tmp" || { rm -f "$w/out/$name.ko"; exit 1; }
 

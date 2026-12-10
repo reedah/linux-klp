@@ -1,2 +1,3 @@
 0001-net-initialize-sk_peer_lock-in-cloned-sockets.patch  # proof of concept, mainline ff73a2bb55
 0002-net-skbuff-don-t-BUG-on-a-missing-head_frag-in-skb_zerocopy.patch  # replace test, mainline 433380f5ab
+0003-net-prevent-receive-header-offset-overflow-during.patch  # CVE-2026-143522 (no new drop reason) | modified from upstream 28393c7f1c07

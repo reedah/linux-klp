@@ -111,10 +111,15 @@
         klp_boot: "{{ klp_found[0] if klp_bootloader | bool else 'none' }}"
 
     - name: Look for a stock kernel to fall back on
-      ansible.builtin.command: apk info -e linux-virt linux-lts
+      ansible.builtin.command: apk info -e linux-virt linux-lts linux-edge
       register: klp_stock
       changed_when: false
       failed_when: false
+
+    - name: Warn when there is no stock kernel to fall back on
+      ansible.builtin.debug:
+        msg: "no stock kernel (linux-virt, -lts or -edge), so none to boot if linux-klp fails"
+      when: klp_state == "present" and not klp_stock.stdout_lines
 
     - name: Set up
       when: klp_state == "present"
@@ -156,7 +161,6 @@
         - name: Install linux-klp and its livepatches
           ansible.builtin.command: >-
             apk add -U --upgrade linux-klp linux-klp-livepatch klp-tools-openrc
-            {{ '' if klp_stock.stdout_lines else 'linux-virt' }}
           register: klp_add
           changed_when: klp_add.stdout is search("Installing|Upgrading")
           notify: Update the boot loader
@@ -261,8 +265,8 @@
           ansible.builtin.lineinfile:
             path: /etc/update-extlinux.conf
             regexp: "^default="
-            line: "default={{ 'virt' if 'linux-virt' in klp_stock.stdout_lines else 'lts' }}"
-          when: klp_boot == "extlinux"
+            line: "default={{ klp_stock.stdout_lines[0] | regex_replace('^linux-', '') }}"
+          when: klp_boot == "extlinux" and klp_stock.stdout_lines
           notify: Update the boot loader
 
     - name: Update the boot loader now
@@ -302,8 +306,8 @@
           ansible.builtin.lineinfile:
             path: /etc/update-extlinux.conf
             regexp: "^default="
-            line: "default={{ 'virt' if 'linux-virt' in klp_stock.stdout_lines else 'lts' }}"
-          when: klp_boot == "extlinux"
+            line: "default={{ klp_stock.stdout_lines[0] | regex_replace('^linux-', '') }}"
+          when: klp_boot == "extlinux" and klp_stock.stdout_lines
           notify: Update the boot loader
 
         - name: Update the boot loader
@@ -331,7 +335,7 @@
         msg: >-
           {{ 'running ' ~ ansible_facts.kernel ~ ', installed ' ~ (klp_installed.content | b64decode | trim)
              ~ ('' if ansible_facts.kernel == (klp_installed.content | b64decode | trim)
-                else ': reboot to start it, and if uname -r does not then end in -klp, the VM boots a kernel of its own') ~ '. '
+                else ': reboot to start it. After the reboot, uname -r should end in -klp; if it does not, the VM ignored the on-disk kernel') ~ '. '
              ~ klp_status.stdout_lines | join('; ')
              if klp_state == 'present' else 'removed' ~ ('; reboot to leave the klp kernel' if ansible_facts.kernel is search('-klp$') else '') }}
 
