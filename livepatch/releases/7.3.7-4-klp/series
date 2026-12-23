@@ -6,3 +6,7 @@
 0006-tcp-do-not-pass-a-BPF-reqsk-to-an-MPTCP-listener.patch  # CVE-2026-146221, stable 67243b722d; also patches cookie_v4_check
 0007-ipv6-do-not-wait-for-a-running-gc-in-ip6_dst_gc.patch  # CVE-2026-146023, stable d393963cf1; also patches fib6_gc_timer_cb
 0008-xfrm-fix-selector-matching-for-IPv6-atomic-fragments.patch  # CVE-2026-146029 (enum adds a flag bit only), stable 2edc83ea3f
+0009-ipv6-gro-limit-the-number-of-extension-headers.patch  # CVE-2026-143579, stable d69944e2b3 (no score; weekly read)
+0010-mptcp-don-t-charge-a-shared-page-twice-at-accept.patch  # CVE-2026-146287, stable dd4e312c6e (no score; weekly read)
+0011-mptcp-don-t-charge-the-backlog-twice-at-accept.patch  # CVE-2026-146286, stable ac49ac8c11 (keeps the unused struct field) | modified from upstream ac49ac8c1114
+0012-mptcp-reclaim-forward-memory-after-coalescing-skbs.patch  # CVE-2026-146285, stable a3d758b679 (no score; weekly read)
