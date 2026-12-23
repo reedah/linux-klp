@@ -47,6 +47,18 @@ automatically:
 - The mitigation list is published as RSS: [canary](https://kernel.nuvoletta.net/canary.xml),
   [testing](https://kernel.nuvoletta.net/testing.xml).
 
+## What gets fixed
+
+Kernel CVEs are checked every day. Those that are known to be exploited or likely to be (CISA
+KEV, or EPSS 0.05 or more) are fixed wherever possible. We also review serious ones that can be
+attacked over the network without a login (CVSS 7 or more). Those are livepatched where it
+makes sense, except in less common modules which are marked `extras` in
+`linux-klp/module-groups.list`.
+
+Other bugs wait for the next kernel release. Most exploits requiring local access will be in
+this category, so don't rely on this kernel to isolate malicious local users or containers on
+your system.
+
 ## Supported platforms
 
 - **Architecture:** x86_64. ARM (aarch64) is planned.

@@ -21,9 +21,8 @@ kernel's security team (<https://docs.kernel.org/process/security-bugs.html>); w
 fixes and do not write our own kernel security patches. Report security issues in Alpine Linux
 packages (other than these ones) to Alpine directly.
 
-Only kernel CVEs known to be exploited or likely to be (CISA KEV, or EPSS 0.05 or more) are
-livepatched; the others are fixed in the next kernel package and should not be reported as
-missing.
+Not every kernel CVE is livepatched: see [What gets fixed](README.md#what-gets-fixed). The others
+are fixed in the next kernel package and should not be reported as missing.
 
 ## What happens next
 
