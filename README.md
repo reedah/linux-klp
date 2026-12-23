@@ -51,8 +51,9 @@ automatically:
 
 Kernel CVEs are checked every day. Those that are known to be exploited or likely to be (CISA
 KEV, or EPSS 0.05 or more) are fixed wherever possible. We also review serious ones that can be
-attacked over the network without a login (CVSS 7 or more). Those are livepatched where it
-makes sense, except in less common modules which are marked `extras` in
+attacked over the network without a login (CVSS 7 or more). Many CVEs have no score, so once a
+week we go through the new ones in networking code for any that look just as serious. Both kinds
+are livepatched where it makes sense, except in less common modules which are marked `extras` in
 `linux-klp/module-groups.list`.
 
 Other bugs wait for the next kernel release. Most exploits requiring local access will be in
