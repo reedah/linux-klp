@@ -1,10 +1,10 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-only
-# klp: apply and report livepatches for the running kernel.
+# klp: apply and report livepatches for the running kernel, and check it for monitoring.
 set -eu
 
 LIBDIR=${KLP_LIBDIR:-/usr/lib/klp}
-SYS=/sys/kernel/livepatch
+SYS=${KLP_SYS:-/sys/kernel/livepatch}
 STATE=${KLP_STATE:-/var/lib/klp}
 REL=${KLP_RELEASE:-$(uname -r)}
 TAINT_E=8192
@@ -14,6 +14,10 @@ APK_LOCK=/lib/apk/db/lock
 VERSION=dev
 MITIGATIONS=${KLP_MITIGATIONS:-/usr/share/klp/mitigations.tsv}
 IGNORE=${KLP_MITIGATIONS_IGNORE:-/etc/klp/mitigations.ignore}
+CHANNEL_DATA=${KLP_CHANNEL_DATA:-/usr/share/klp/status.tsv}
+STATUS_URL=${KLP_STATUS_URL:-https://canary.nuvoletta.net/status}
+INSTALLED=${KLP_INSTALLED:-/usr/share/kernel/klp/kernel.release}
+WORLD=${KLP_WORLD:-/etc/apk/world}
 PROC=${KLP_PROC:-/proc}
 MODPROBE_D=${KLP_MODPROBE_D:-/etc/modprobe.d}
 SYSCTL_D=${KLP_SYSCTL_D:-/etc/sysctl.d}
@@ -127,6 +131,35 @@ restore_now() {
   log "kept the modules of the running kernel $REL until it is rebooted"
 }
 
+installed() {
+  cat "$INSTALLED" 2>/dev/null || :
+}
+
+reboot_line() {
+  i=$(installed)
+  [ -z "$i" ] || [ "$i" = "$REL" ] || echo "reboot:    $i installed"
+}
+
+# Written by a kernel package: a message, a command, then the packages it is about, one per line.
+notice() {
+  [ -f "$STATE/notice" ] || return 0
+  pkgs=
+  for p in $(sed 1,2d "$STATE/notice"); do
+    grep -q "^!\{0,1\}$p\([<>=~@]\|$\)" "$WORLD" 2>/dev/null || pkgs="$pkgs $p"
+  done
+  [ -n "$pkgs" ] || return 0
+  echo "notice:    $(sed -n 1p "$STATE/notice")"
+  echo "           $(sed -n 2p "$STATE/notice")$pkgs"
+}
+
+apparmor_line() {
+  [ -f "${KLP_DEBIAN:-/etc/debian_version}" ] || return 0
+  case $REL in *-klp) ;; *) return 0 ;; esac
+  [ "$(cat "${KLP_APPARMOR:-/sys/module/apparmor/parameters/enabled}" 2>/dev/null)" != Y ] || return 0
+  ! grep -q 'apparmor=0' "$PROC/cmdline" || return 0
+  echo "apparmor:  off; add security=apparmor to the kernel command line and reboot"
+}
+
 status() {
   ko=$(available)
   want=
@@ -138,6 +171,8 @@ status() {
   echo "kernel:    $REL"
   if [ ! -d "$SYS" ]; then
     echo "livepatch: not supported by this kernel"
+    reboot_line
+    notice
     return 0
   fi
   echo "active:    ${have:-none}"
@@ -157,10 +192,9 @@ status() {
     rc=1
   fi
 
-  installed=$(cat /usr/share/kernel/klp/kernel.release 2>/dev/null || :)
-  if [ -n "$installed" ] && [ "$installed" != "$REL" ]; then
-    echo "reboot:    $installed installed"
-  fi
+  reboot_line
+  notice
+  apparmor_line
 
   if [ -f "$MITIGATIONS" ]; then
     n=$(check_mitigations 2>/dev/null | grep -c ': NEEDED\|: NOT CHECKABLE') || :
@@ -178,12 +212,16 @@ relkey() {
   echo "$1" | sed -n 's/^\([0-9][0-9.]*\)-\([0-9]*\)-klp$/\1-r\2/p'
 }
 
+older() {
+  a=$(relkey "$1")
+  b=$(relkey "$2")
+  [ -n "$a" ] && [ -n "$b" ] && [ "$(apk version -t "$a" "$b")" = "<" ]
+}
+
 # An entry applies to a listed kernel, or to any older one.
 applies() {
   case ",$2," in *",$REL,"*) return 0 ;; esac
-  a=$(relkey "$REL")
-  b=$(relkey "$1")
-  [ -n "$a" ] && [ -n "$b" ] && [ "$(apk version -t "$a" "$b")" = "<" ]
+  older "$REL" "$1"
 }
 
 check_one() {
@@ -203,6 +241,29 @@ check_one() {
 
 ignored() {
   grep -q "^$1\([[:space:]]\|$\)" "$IGNORE" 2>/dev/null
+}
+
+# What the user recorded for a CVE, in words. A line without "done" or "ignored" was written by hand.
+recorded() {
+  sed -n "s/^$1\([[:space:]]\{1,\}\|$\)//p" "$IGNORE" | head -n 1 | sed \
+    -e 's/^done \([0-9-]\{10\}\) *\(.*\)$/mitigated by hand on \1 (\2)/' -e t \
+    -e 's/^ignored \([0-9-]\{10\}\) *\(.*\)$/ignored since \1 (\2)/' -e t \
+    -e "s|^\(.*\)$|listed in $IGNORE (\1)|" | sed 's/ ()$//'
+}
+
+forget() {
+  ignored "$1" || return 1
+  sed "/^$1\([[:space:]]\|$\)/d" "$IGNORE" > "$IGNORE.tmp"
+  cat "$IGNORE.tmp" > "$IGNORE"
+  rm -f "$IGNORE.tmp"
+}
+
+record() {
+  mkdir -p "$(dirname "$IGNORE")"
+  forget "$2" || :
+  [ ! -s "$IGNORE" ] || [ -z "$(tail -c 1 "$IGNORE")" ] || echo >> "$IGNORE"
+  echo "$2 $1 $(date +%Y-%m-%d) $(echo "$3" | tr -s '[:cntrl:]' ' ')" | sed 's/ *$//' >> "$IGNORE"
+  echo "$2: $(recorded "$2"); 'klp unmitigate $2' removes this record"
 }
 
 details() {
@@ -237,6 +298,18 @@ apply_one() {
 }
 
 mitigate() {
+  case ${1:-} in
+    --done | --ignore)
+      [ $# -ge 2 ] || usage
+      case $2 in CVE-*[!0-9-]* | CVE-*-*-*) usage ;; CVE-[0-9]*-[0-9]*) ;; *) usage ;; esac
+      w=ignored
+      [ "$1" = --ignore ] || w="done"
+      c=$2
+      shift 2
+      record "$w" "$c" "$*"
+      return
+      ;;
+  esac
   yes=
   what=
   for a in "$@"; do
@@ -260,12 +333,12 @@ mitigate() {
     [ "$what" = all ] || [ "$what" = "$cve" ] || continue
     found=1
     if [ "$what" = all ] && ignored "$cve"; then
-      echo "$cve: ignored ($IGNORE)"
+      echo "$cve: $(recorded "$cve")"
       continue
     fi
     details "$cve"
     if [ "$checks" = - ]; then
-      echo "$cve: klp cannot apply this one; do it by hand as described"
+      echo "$cve: klp cannot apply this one; do it by hand as described, then run 'klp mitigate --done $cve'"
       rc=1
       continue
     fi
@@ -294,6 +367,7 @@ mitigate() {
     IFS=$ifs
     set +f
     if [ $ok = 1 ]; then
+      forget "$cve" || :
       echo "$cve: applied; 'klp unmitigate $cve' undoes it"
     else
       rc=1
@@ -318,7 +392,12 @@ unmitigate() {
     rm -f "$f"
     undone=1
   fi
-  if [ -n "$undone" ]; then
+  if ignored "$1"; then
+    echo "$1: no longer recorded as: $(recorded "$1")"
+    echo "$1: undo by hand anything you did by hand"
+    forget "$1"
+    [ -z "$undone" ] || echo "$1: undone what klp applied"
+  elif [ -n "$undone" ]; then
     echo "$1: undone"
   else
     echo "$1: klp applied nothing for it"
@@ -340,11 +419,11 @@ check_mitigations() {
     seen="$seen $cve "
     [ "$fixed" = - ] && fixed="a kernel with the fix"
     if ignored "$cve"; then
-      echo "$cve: ignored ($IGNORE)"
+      echo "$cve: $(recorded "$cve")"
       continue
     fi
     if [ "$checks" = - ]; then
-      echo "$cve: NOT CHECKABLE: apply it by hand, then list it in $IGNORE ($title)"
+      echo "$cve: NOT CHECKABLE: apply it by hand, then run 'klp mitigate --done $cve' ($title)"
       rc=1
       continue
     fi
@@ -377,12 +456,233 @@ check_mitigations() {
   return $rc
 }
 
+# One line and an exit code for Naemon, Nagios and the like. Alerts only when there is something to do.
+crit=
+warn=
+unknown=
+info=
+
+say() {
+  case $1 in
+    crit) crit="$crit; $2" ;;
+    warn) warn="$warn; $2" ;;
+    unknown) unknown="$unknown; $2" ;;
+    *) info="$info; $2" ;;
+  esac
+}
+
+day() {
+  date -u -d "@$1" +%Y-%m-%d
+}
+
+# Published less than the grace period ago, so the next upgrade may still bring it.
+fresh() {
+  [ "$1" != - ] && [ $((NOW - $1)) -lt $((grace * 3600)) ]
+}
+
+fetch() {
+  ch=$(sed -n '1s/^klp-status\t1\t\([a-z]*\)\t.*/\1/p' "$CHANNEL_DATA" 2>/dev/null)
+  [ -n "$ch" ] || return 0
+  command -v wget > /dev/null || { say unknown "klp check --online needs wget"; return 0; }
+  got=$(timeout 40 wget -q -T 15 -O - "$STATUS_URL/$ch.tsv" 2>/dev/null | head -c 200000) || :
+  t=$(echo "$got" | sed -n "1s/^klp-status\t1\t$ch\t\([0-9][0-9]*\)$/\1/p")
+  if [ -z "$t" ]; then
+    say unknown "could not get the $ch channel's status from $STATUS_URL"
+  elif [ $((NOW - t)) -gt 604800 ]; then
+    say unknown "the $ch channel's status has not been updated since $(day "$t")"
+  else
+    data=$got
+    online=1
+  fi
+}
+
+check_livepatch() {
+  ko=$(available)
+  want=
+  [ -z "$ko" ] || want=$(basename "$ko" .ko)
+  have=$(active)
+  if [ -n "$want" ] && transitioning "$want"; then
+    say warn "$want is still being applied"
+  elif [ -n "$want" ] && [ "$want" != "$have" ]; then
+    if [ "$(cat "$STATE/failed" 2>/dev/null)" = "$want" ]; then
+      say crit "$want is blocked: it did not finish loading before a reboot"
+    else
+      say crit "$want is installed but not applied"
+    fi
+  fi
+}
+
+# Fields: release, since, livepatches end, newest livepatch, since. Oldest kernel first.
+check_kernel() {
+  newest=
+  listed=
+  while IFS=$tab read -r _ rel _ end lp lpsince; do
+    newest=$rel
+    [ "$rel" = "$REL" ] || continue
+    listed=1
+    myend=$end
+    [ "$lp" != - ] && [ "$lp" != "$want" ] && [ "$lp" != "$have" ] || continue
+    [ "${lp##*_v}" -gt "$(echo "${want:-_v0}" | sed 's/.*_v//')" ] 2>/dev/null || continue
+    if fresh "$lpsince"; then
+      say info "$lp is out, not installed yet"
+    else
+      say crit "$lp has been out since $(day "$lpsince") but is not installed: upgrade"
+    fi
+  done <<EOF
+$(echo "$data" | grep '^kernel')
+EOF
+  older "$REL" "$newest" || return 0
+  if [ -z "$listed" ]; then
+    say warn "$REL no longer gets livepatches: $(goto "$newest")"
+  elif [ "$myend" != - ] && [ "$NOW" -gt "$myend" ]; then
+    say warn "livepatches for $REL ended on $(day "$myend"): $(goto "$newest")"
+  elif [ "$myend" != - ] && [ $((NOW + 1209600)) -gt "$myend" ]; then
+    say warn "livepatches for $REL end on $(day "$myend"): $(goto "$newest")"
+  fi
+}
+
+have_kernel() {
+  i=$(installed)
+  [ -n "$i" ] && ! older "$i" "$1"
+}
+
+goto() {
+  if have_kernel "$1"; then
+    echo "reboot into $(installed)"
+  else
+    echo "upgrade to $1 and reboot"
+  fi
+}
+
+mitigation_state() {
+  if ignored "$1"; then
+    case $(recorded "$1") in "ignored since "*) echo ignored ;; *) echo "done" ;; esac
+    return
+  fi
+  check_mitigations 2>/dev/null | sed -n -e "s/^$1: NEEDED.*/needed/p" -e "s/^$1: NOT CHECKABLE.*/uncheckable/p" \
+    -e "s/^$1: mitigated.*/done/p"
+}
+
+# Fields: CVE, p0 or remote, fixed in, mitigation since, affected kernels.
+check_reboots() {
+  while IFS=$tab read -r _ cve class fixed mit aff; do
+    [ -n "$cve" ] && applies "${aff##*,}" "$aff" || continue
+    state=$(mitigation_state "$cve")
+    [ "$state" != ignored ] || continue
+    bad=crit
+    [ "$class" = p0 ] || bad=warn
+    kernel=
+    if [ "$fixed" != - ]; then
+      kernel=$(goto "$fixed")
+      if ! have_kernel "$fixed" && fresh "$(echo "$data" | sed -n "s/^kernel\t$fixed\t\([0-9]*\)\t.*/\1/p")"; then
+        kernel=
+        [ "$state" = needed ] || [ "$state" = uncheckable ] || { say info "$cve: $fixed is out, not installed yet"; continue; }
+      fi
+    fi
+    case $state in
+      "done")
+        if [ -n "$kernel" ]; then say $mitigated "$cve is only mitigated: $kernel"; else say info "$cve is mitigated, no fixed kernel yet"; fi
+        ;;
+      needed) say $bad "$cve is not livepatched: ${kernel:+$kernel, or }run 'klp mitigate $cve'" ;;
+      uncheckable) say $bad "$cve is not livepatched: ${kernel:+$kernel, or }see 'klp check-mitigations'" ;;
+      *)
+        if [ -n "$kernel" ]; then
+          say $bad "$cve is not livepatched: $kernel"
+        elif [ "$mit" != - ] && fresh "$mit"; then
+          say info "$cve has a mitigation, not installed yet"
+        elif [ "$mit" != - ]; then
+          say $bad "$cve has a mitigation: upgrade klp-mitigations"
+        else
+          say $unfixed "$cve affects $REL, no fixed kernel or mitigation yet"
+        fi
+        ;;
+    esac
+  done <<EOF
+$(echo "$data" | grep '^reboot')
+EOF
+}
+
+finish() {
+  t="$crit$warn$unknown$info"
+  if [ -n "$crit" ]; then
+    echo "KLP CRITICAL: ${t#; }"
+    exit 2
+  elif [ -n "$warn" ]; then
+    echo "KLP WARNING: ${t#; }"
+    exit 1
+  elif [ -n "$unknown" ]; then
+    echo "KLP UNKNOWN: ${t#; }"
+    exit 3
+  fi
+  echo "KLP OK: $REL${have:+ with $have}$t"
+  exit 0
+}
+
+check() {
+  grace=26
+  unfixed=info
+  mitigated=warn
+  online=
+  while [ $# -gt 0 ]; do
+    case $1 in
+      --online) online=ask ;;
+      --unfixed) unfixed=warn ;;
+      --mitigated-ok) mitigated=info ;;
+      --grace)
+        case ${2:-} in '' | *[!0-9]* | ??????*) usage ;; esac
+        grace=$2
+        shift
+        ;;
+      *) usage ;;
+    esac
+    shift
+  done
+  NOW=${KLP_NOW:-$(date +%s)}
+  tab=$(printf '\t')
+  i=$(installed)
+  case $REL in
+    *-klp) ;;
+    *)
+      if [ -n "$i" ]; then say warn "running $REL: reboot into $i"; else say unknown "no klp kernel running or installed"; fi
+      finish
+      ;;
+  esac
+  [ -d "$SYS" ] || { say unknown "$REL has no livepatch support"; finish; }
+  check_livepatch
+  data=$(cat "$CHANNEL_DATA" 2>/dev/null) || :
+  case $data in
+    "klp-status${tab}1${tab}"*) ;;
+    *) say unknown "no channel data in $CHANNEL_DATA: upgrade klp-tools and klp-mitigations"; finish ;;
+  esac
+  [ -z "$online" ] || fetch
+  # Only well-formed lines count, so nothing else from the download reaches the output.
+  data=$(echo "$data" | grep -E \
+    -e "^kernel${tab}[0-9.]+-[0-9]+-klp${tab}[0-9]+${tab}([0-9]+|-)${tab}([a-z0-9_]+_v[0-9]+|-)${tab}([0-9]+|-)\$" \
+    -e "^reboot${tab}CVE-[0-9]+-[0-9]+${tab}(p0|remote)${tab}([0-9.]+-[0-9]+-klp|-)${tab}([0-9]+|-)${tab}[0-9a-z.,-]+\$") || :
+  check_kernel
+  check_reboots
+  ! older "$REL" "$i" || case $crit$warn$info in
+    *"reboot into $i"*) ;;
+    *) say info "$i installed, reboot when convenient" ;;
+  esac
+  finish
+}
+
 usage() {
-  echo "usage: klp apply | status | check-mitigations | mitigate [-y] <CVE>|all | unmitigate <CVE> | keep | restore" >&2
+  cat >&2 <<EOF
+usage: klp status
+       klp check [--online] [--grace HOURS] [--unfixed] [--mitigated-ok]   for monitoring
+       klp check-mitigations
+       klp mitigate [-y] <CVE>|all
+       klp mitigate --done|--ignore <CVE> [note]
+       klp unmitigate <CVE>
+       klp apply | keep | restore
+EOF
   exit 2
 }
 
 case ${1:-} in
+  check) shift; check "$@" ;;
   mitigate) shift; mitigate "$@"; exit ;;
   unmitigate) [ $# = 2 ] || usage; unmitigate "$2"; exit ;;
 esac

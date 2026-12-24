@@ -9,7 +9,9 @@ the public canary channel serves now: one kernel's build files, and the livepatc
 kernels canary carries. Source for older and retired releases is published on
 [kernel.nuvoletta.net](https://kernel.nuvoletta.net).
 
-## Installing
+## How to use it
+
+### Installing
 
 On Alpine 3.22 or newer, x86_64:
 
@@ -21,31 +23,44 @@ This adds the canary repository and its signing keys (the current one and the ne
 installs `linux-klp`, `linux-klp-livepatch`, `klp-tools` with its boot service
 (`klp-tools-openrc`) and the `klp-mitigations` list, and sets the kernel as the boot default.
 It never reboots. Run `install.sh --help` for options, including `--remove`.
-`ansible/klp.yml` does the same for a fleet.
 
-## On a node
+To manage multiple nodes using Ansible, see [`ansible/klp.yml`](ansible/klp.yml).
 
-- `klp status` shows the running kernel's livepatch and the patches in it. It exits 1 while
-  a livepatch is waiting to load.
-- `klp apply` loads the newest livepatch for the running kernel. The `klp` service runs it
-  at boot, and apk runs it whenever `linux-klp-livepatch` changes.
+See [Getting started](https://kernel.nuvoletta.net/getting-started.html) for details, including
+other channels.
 
-When a fix can't be livepatched safely, it waits for the next kernel release, which needs a
-reboot. If a workaround (for example blacklisting a module, or setting a sysctl) protects the
-node in the meantime, it's published as a *mitigation*. Mitigations are never applied
-automatically:
+### Keeping the system patched
 
-- The `klp-mitigations` package lists the channel's mitigations and apk keeps it current.
-  Details are in `/usr/share/klp/mitigations.txt`.
-- `klp check-mitigations` checks a sysctl value or a module not loaded to see if a mitigation
-  has been applied, and exits with 0 (OK) or 1 (mitigation missing or unchecked), for use in
-  monitoring. To silence checking of a CVE, list it in `/etc/klp/mitigations.ignore` (one per
-  line, with an optional reason).
-- `klp mitigate <CVE>` (or `all`) applies the module and sysctl parts, after showing the details
-  and asking. Remove them with `klp unmitigate <CVE>`.
-- Once the node runs a kernel with the fix, `klp check-mitigations` stops reporting it.
-- The mitigation list is published as RSS: [canary](https://kernel.nuvoletta.net/canary.xml),
+New livepatches and kernels are installed via `apk upgrade`. Livepatches load automatically, as soon
+as they're installed and at every boot. A new kernel takes effect at the next reboot.
+[How it works](https://kernel.nuvoletta.net/how-it-works.html) has examples of how to automate
+`apk upgrade` or pin a kernel version.
+
+When a fix can't be livepatched safely, it waits for the next kernel release, which needs a reboot.
+There may be a mitigation that can protect the node until it reboots into that kernel.
+
+### Mitigations
+
+If a workaround (for example blacklisting a module, or setting a sysctl) protects the node until it
+can reboot into a fixed kernel, it's published as a *mitigation*. Mitigations are never applied
+automatically. To manage them, use the `klp` tool, from the `klp-tools` package:
+
+- `klp check-mitigations` lists the ones the running kernel currently needs.
+- `klp mitigate <CVE>` applies one, after showing the details and asking.
+- New mitigations are also published as RSS: [canary](https://kernel.nuvoletta.net/canary.xml),
   [testing](https://kernel.nuvoletta.net/testing.xml).
+
+### Status and monitoring
+
+The `klp` tool also reports on the node:
+
+- `klp status` shows the running kernel's livepatch and the patches in it.
+- `klp check` is for monitoring (Naemon, Nagios and similar). It alerts when a livepatch isn't
+  applied, when a fix needs a mitigation or a reboot, or when the running kernel stops getting
+  livepatches.
+
+See [klp-tools/README.md](klp-tools/README.md) for all `klp` commands and options, and what
+`klp check` reports in each situation.
 
 ## What gets fixed
 
@@ -55,6 +70,9 @@ attacked over the network without a login (CVSS 7 or more). Many CVEs have no sc
 week we go through the new ones in networking code for any that look just as serious. These
 network CVEs are livepatched where it makes sense, except in less common modules which are
 marked `extras` in `linux-klp/module-groups.list`.
+
+Each livepatch must also pass the checks described in
+[BUILDING.md](BUILDING.md#building-a-livepatch).
 
 Other bugs wait for the next kernel release. Most exploits requiring local access will be in
 this category, so don't rely on this kernel to isolate malicious local users or containers on
@@ -76,50 +94,19 @@ your system.
 
 | Path | What it is |
 |---|---|
+| `BUILDING.md` | How to build, sign and host the kernel and livepatches yourself. |
 | `linux-klp/` | The kernel APKBUILD, config, patches and module split. `aports-sync` is the aports commit it follows. |
 | `build.sh`, `archive.sh` | Build the kernel and keep everything a later livepatch build needs. |
 | `livepatch/` | Livepatch build scripts, the patches, and per-release `series` and `history`. |
 | `linux-klp-livepatch/` | The package that ships the livepatch modules. |
-| `klp-tools/` | `klp`, which loads and reports livepatches on a node and checks mitigations. |
+| `klp-tools/` | `klp`, which loads livepatches on a node, reports its status and applies mitigations. |
 | `klp-mitigations/` | The package that ships a channel's mitigation list. |
 | `install/`, `ansible/` | Node setup. |
 
-## Building the kernel
+## Building it yourself
 
-On an Alpine x86_64 build host with `alpine-sdk`:
-
-```sh
-KERNEL_SIGNING_KEY=/path/to/signing-key.pem ./build.sh
-./archive.sh /path/to/archive
-```
-
-The key signs the kernel's modules, and later every livepatch for that kernel.
-The build tree is about 14 GB; set
-`KLP_SCRATCH` to put it somewhere with room. `archive.sh` keeps the packages, `vmlinux`, the
-config and the build tree for the livepatch builds.
-
-## Building a livepatch
-
-List the patches in `livepatch/releases/<release>/series`, then:
-
-```sh
-KERNEL_SIGNING_KEY=/path/to/signing-key.pem KLP_ARCHIVE=/path/to/archive \
-  livepatch/build-release.sh <release>
-```
-
-`<release>` is the kernel release string, for example `7.3.7-4-klp` (`uname -r` on a node).
-
-Each livepatch module contains every fix to date and loading it replaces an existing one.
-`build-patch.sh` runs the kernel's own `klp-build`, with three gates:
-
-- **Gate A** (`check-orig.sh`): klp-build's rebuild of the original kernel must match the
-  archived build exactly, function by function and section by section. Otherwise the livepatch
-  would be made against a different kernel than the one nodes run.
-- **Gate B**: no change, even through inlining, to a function some task is always inside
-  (`always-on-stack.txt`). Such a livepatch would never finish loading.
-- **ftrace** (`check-ftrace.sh`): every function the livepatch replaces must have an ftrace
-  entry. Livepatching redirects a function through ftrace, so without one the livepatch would
-  fail to load on nodes.
+To build the kernel and livepatches yourself and sign them with your own keys, see
+[BUILDING.md](BUILDING.md).
 
 ## More information
 

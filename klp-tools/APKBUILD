@@ -1,8 +1,8 @@
 maintainer="Nuvoletta kernel <kernel@nuvoletta.net>"
 pkgname=klp-tools
-pkgver=0.1.5
-pkgrel=0
-pkgdesc="Apply and report livepatches for linux-klp kernels"
+pkgver=0.2.0
+pkgrel=2
+pkgdesc="Apply, report and monitor livepatches for linux-klp kernels"
 url="https://kernel.nuvoletta.net"
 arch="noarch"
 license="GPL-2.0-only"
@@ -23,7 +23,7 @@ package() {
   install -Dm644 -t "$pkgdir"/etc/apk/keys "$srcdir"/*.rsa.pub
 }
 sha512sums="
-651c78e1b931f2f34dd5a16078d8570a67aa349112a6b17c64cd6758100d2ed42055736f895c7694c179f4b9addda40f21bf947068c07b6d614b3a7fd8f210e7  klp
+882fc86a2fc9eb99ec6a53486850ed3f5b6f689d9ccee1b169450019391ac2a0173baa90cc2380be72eeb966340ebf2dd1481122a83b1f26836d772d7a67e466  klp
 8cb638f3b7d4404645318e3b45397cae89139bafbbac45a263c9f1617e5dcf1c826855eb8ea03fc07229215da50242ba96b4703cd9caf983210c40b7a7bbc8cb  klp.initd
 87ae4fcd8bdaf55a4cf5ff3dd8069d532a4fc553171f822c8a8add5e5780af48d532f32cdbd9b0e2a9077cb583aa95b1aae8cb2ce026030b69d27121953b5944  kernel@terriertech.net-2026.rsa.pub
 207a6162a357648efb5d584cec29e7671455b7b4713a8afbf228b6bf30464400e22c36192ade631bdcf5977539a70a281b8d488b2041501dfc18ef82cd428a57  kernel@nuvoletta.net-2027.rsa.pub

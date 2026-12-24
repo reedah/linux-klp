@@ -77,7 +77,8 @@ repo_line() {
       *) die "unknown channel: $KLP_CHANNEL" ;;
     esac
   fi
-  [ -z "$KLP_USER" ] || url="${url%%://*}://$KLP_USER:$KLP_PASSWORD@${url#*://}"
+  # Canary is open, so it never gets the account.
+  [ -z "$KLP_USER" ] || [ "$url" = "$CANARY_URL" ] || url="${url%%://*}://$KLP_USER:$KLP_PASSWORD@${url#*://}"
   echo "$url"
 }
 
@@ -149,14 +150,28 @@ extlinux_entry() {
     d && $1 == "LINUX" {l = $2} d && $1 == "INITRD" {print l, $NF; exit}' /boot/extlinux.conf
 }
 
-drop_line() {
-  awk -v l="$1" '$0 != l' "$REPOS" > "$REPOS.klp"
+# Removes every klp repository except $1, edited lines and other channels included.
+drop_repos() {
+  awk -v keep="$1" -v old="$old_line" '
+    $0 == keep || /^[ \t]*#/ {print; next}
+    old != "" && $0 == old {next}
+    /:\/\/([^\/@]*@)?(canary|repo)\.nuvoletta\.net(\/|[ \t]|$)/ {next}
+    {print}' "$REPOS" > "$REPOS.klp"
   cat "$REPOS.klp" > "$REPOS"
   rm -f "$REPOS.klp"
 }
 
 update_grub() {
   grub-mkconfig -o /boot/grub/grub.cfg 2>&1 | grep -iE 'error|warn' | grep -v os-prober >&2 || :
+}
+
+# Channels have different klp-mitigations with the same version, so apk alone keeps the old one.
+swap_mitigations() {
+  tmp=$(mktemp -d)
+  apk fetch -q --repositories-file /dev/null --repository "$new_line" -o "$tmp" klp-mitigations &&
+    apk add -q "$tmp"/klp-mitigations-*.apk && apk del -q klp-mitigations && rc=0 || rc=1
+  rm -r "$tmp"
+  return $rc
 }
 
 save_conf() {
@@ -179,10 +194,11 @@ do_install() {
   for k in $KEYS; do key "$k" > "/etc/apk/keys/$k"; done
   apk update -q --repositories-file /dev/null --repository "$new_line" >/dev/null ||
     die "cannot read the klp repository; check the channel, user and password"
-  [ -z "$old_line" ] || [ "$old_line" = "$new_line" ] || drop_line "$old_line"
+  drop_repos "$new_line"
   grep -qxF "$new_line" "$REPOS" || echo "$new_line" >> "$REPOS"
   save_conf
   apk add -U --upgrade linux-klp linux-klp-livepatch klp-tools-openrc
+  swap_mitigations || say "warning: klp-mitigations may still be the previous channel's"
   # Some cloud images lose the install scripts of their packages, so triggers never run.
   if [ ! -s /boot/initramfs-klp ]; then
     say "apk triggers did not run; reinstalling the packages that own them"
@@ -220,7 +236,7 @@ do_remove() {
   ! rc-update show boot | grep -qw klp || rc-update del klp boot
   pkgs=$(grep -xE 'linux-klp(-[a-z-]+)?|klp-tools(-openrc)?' /etc/apk/world || :)
   [ -z "$pkgs" ] || apk del $pkgs
-  [ -z "$old_line" ] || drop_line "$old_line"
+  drop_repos ''
   for k in $KEYS; do rm -f "/etc/apk/keys/$k"; done
   rm -f "$CONF"
   [ "$boot" = none ] || "${boot}_off"

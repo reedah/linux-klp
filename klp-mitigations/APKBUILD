@@ -1,16 +1,16 @@
-# The channel's mitigations for klp check-mitigations; mitigations.tsv and .txt are
+# The channel's mitigations and status for the klp command; the .tsv and .txt files are
 # generated beside this file by channels.py render.
 maintainer="Nuvoletta kernel <kernel@nuvoletta.net>"
 pkgname=klp-mitigations
 pkgver=20261209
 pkgrel=0
-pkgdesc="Workarounds for kernel CVEs awaiting a reboot, checked by klp check-mitigations"
+pkgdesc="Workarounds for kernel CVEs awaiting a reboot, and the channel data klp check reads"
 url="https://kernel.nuvoletta.net"
 arch="noarch"
 license="GPL-2.0-only"
 options="!check"
-source="mitigations.tsv mitigations.txt"
+source="mitigations.tsv mitigations.txt status.tsv"
 
 package() {
-  install -Dm644 -t "$pkgdir"/usr/share/klp "$srcdir"/mitigations.tsv "$srcdir"/mitigations.txt
+  install -Dm644 -t "$pkgdir"/usr/share/klp "$srcdir"/mitigations.tsv "$srcdir"/mitigations.txt "$srcdir"/status.tsv
 }
