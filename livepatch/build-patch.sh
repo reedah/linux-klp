@@ -21,6 +21,9 @@ if [ ! -f "$w/linux/.config" ]; then
   cp -a "${src[0]%/}" "$w/linux.tmp" && chmod -R u+w "$w/linux.tmp"
   cp "$arch/config" "$w/linux.tmp/.config"
   cp "$arch/tree/build-klp.x86_64/localversion-alpine" "$w/linux.tmp/"
+  # The config names the build's own copy of this file, which is gone by now.
+  [ ! -f "$arch/tree/trusted-certs.pem" ] || sed -i \
+    "s:^CONFIG_SYSTEM_TRUSTED_KEYS=.*trusted-certs.pem\"\$:CONFIG_SYSTEM_TRUSTED_KEYS=\"$arch/tree/trusted-certs.pem\":" "$w/linux.tmp/.config"
   mv "$w/linux.tmp" "$w/linux"
 fi
 ln -sf /usr/bin/mawk "$w/bin/awk"

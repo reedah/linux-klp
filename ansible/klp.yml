@@ -6,15 +6,16 @@
   become: true
   vars:
     klp_state: present
-    klp_channel: canary
+    # Left empty, these keep the machine's saved settings; a new machine gets canary.
+    klp_channel: ""
     klp_repo: ""
     klp_user: ""
     klp_password: ""
-    klp_bootloader: true
+    klp_bootloader: ""
     klp_channel_urls:
-      canary: https://repo.example.invalid/canary
-      testing: https://repo.example.invalid/testing
-      stable: https://repo.example.invalid/stable
+      canary: https://canary.nuvoletta.net
+      testing: https://repo.nuvoletta.net/testing
+      stable: https://repo.nuvoletta.net/stable
     klp_keys:
       - name: kernel@terriertech.net-2026.rsa.pub
         key: |
@@ -48,14 +49,26 @@
           TM/bpK3xIx8YJE1rQ3XXt+dzw8FlwH0WBdt584QbnCQevw/WVxPtuzwWxxM8TDNR
           uN7HB3catowLcvktTtEACXcCAwEAAQ==
           -----END PUBLIC KEY-----
-    klp_url: "{{ klp_repo or klp_channel_urls[klp_channel] }}"
+    klp_saved: >-
+      {{ dict(klp_conf.content | default('') | b64decode | regex_findall("(?m)^(KLP_[A-Z]+)='(.*)'$")) }}
+    klp_new:
+      channel: "{{ klp_channel or klp_saved.KLP_CHANNEL | default('canary') }}"
+      repo: "{{ klp_repo or ('' if klp_channel else klp_saved.KLP_REPO | default('')) }}"
+      # A saved account never goes to a repository given in this run.
+      user: "{{ klp_user or ('' if klp_repo else klp_saved.KLP_USER | default('')) }}"
+      password: "{{ klp_password or ('' if klp_repo else klp_saved.KLP_PASSWORD | default('')) }}"
+      bootloader: "{{ (klp_saved.KLP_BOOTLOADER | default('yes') if klp_bootloader | string == '' else klp_bootloader) | bool }}"
+    klp_url: "{{ klp_new.repo or klp_channel_urls[klp_new.channel] }}"
+    # Canary is open, so it never gets the account.
     klp_repo_line: >-
-      {{ klp_url | regex_replace('^([a-z]+://)', '\1' ~ klp_user ~ ':' ~ klp_password ~ '@')
-         if klp_user else klp_url }}
-    klp_known_repos: >-
-      {{ (klp_channel_urls.values() | list + ([klp_repo] if klp_repo else []))
-         | map('regex_replace', '^[a-z]+://', '') | map('regex_escape') | join('|') }}
-    klp_repo_regexp: "^[a-z]+://([^/@]*@)?({{ klp_known_repos }})/?$"
+      {{ klp_url | regex_replace('^([a-z]+://)', '\1' ~ klp_new.user ~ ':' ~ klp_new.password ~ '@')
+         if klp_new.user and klp_url != klp_channel_urls.canary else klp_url }}
+    klp_old_repo: "{{ [klp_saved.KLP_REPO] if klp_saved.KLP_REPO | default('') else [] }}"
+    # Every klp repository line except the wanted one, edited lines and other channels included.
+    klp_other_repos: >-
+      ^(?![ \t]*#)(?!{{ (klp_repo_line if klp_state == 'present' else '') | regex_escape }}$).*://([^/@]*@)?({{
+      (['(canary|repo)\.nuvoletta\.net'] + (klp_old_repo + [klp_url]) | map('regex_replace', '^[a-z]+://', '')
+      | map('regex_escape') | list) | join('|') }})(/|[ \t]|$)
     klp_menu:
       grub:
         regen: grub-mkconfig -o /boot/grub/grub.cfg
@@ -78,9 +91,19 @@
           - not (ansible_facts.virtualization_role == "guest" and ansible_facts.virtualization_type in
               ["lxc", "docker", "podman", "openvz", "container", "systemd-nspawn"])
           - klp_state in ["present", "absent"]
-          - klp_repo | length > 0 or klp_channel in klp_channel_urls
-          - klp_repo | length > 0 or klp_channel == "canary" or klp_user | length > 0
-        fail_msg: "needs x86_64 Alpine 3.22 or newer in a VM, a known channel, and a user for testing and stable"
+        fail_msg: needs x86_64 Alpine 3.22 or newer in a VM
+
+    - name: Look for settings from an earlier run
+      ansible.builtin.stat:
+        path: /etc/conf.d/klp
+      register: klp_conf_file
+
+    - name: Read them
+      ansible.builtin.slurp:
+        src: /etc/conf.d/klp
+      register: klp_conf
+      when: klp_conf_file.stat.exists
+      no_log: true
 
     - name: Look for boot loaders
       ansible.builtin.stat:
@@ -104,11 +127,11 @@
       ansible.builtin.assert:
         that: klp_found in [['grub'], ['extlinux']]
         fail_msg: "found {{ klp_found | join(', ') or 'no boot loader' }}; set klp_bootloader=false to leave it alone"
-      when: klp_bootloader | bool
+      when: klp_new.bootloader | bool
 
     - name: Remember the boot loader
       ansible.builtin.set_fact:
-        klp_boot: "{{ klp_found[0] if klp_bootloader | bool else 'none' }}"
+        klp_boot: "{{ klp_found[0] if klp_new.bootloader | bool else 'none' }}"
 
     - name: Look for a stock kernel to fall back on
       ansible.builtin.command: apk info -e linux-virt linux-lts linux-edge
@@ -124,6 +147,18 @@
     - name: Set up
       when: klp_state == "present"
       block:
+        - name: Check the settings
+          ansible.builtin.assert:
+            that:
+              - klp_new.repo | length > 0 or klp_new.channel in klp_channel_urls
+              - klp_new.repo | length > 0 or klp_new.channel == "canary" or klp_new.user | length > 0
+              - klp_new.user | length == 0 or klp_new.password | string | length > 0
+              - (klp_new.user ~ klp_new.password) is regex("^[A-Za-z0-9._~-]*$")
+              - klp_new.repo is regex("^[A-Za-z0-9.:/_~%+-]*$")
+            fail_msg: >-
+              unknown channel, or testing and stable without a user and password
+              (letters, digits and . _ ~ - only)
+
         - name: Install the repository keys
           ansible.builtin.copy:
             content: "{{ item.key }}"
@@ -135,13 +170,26 @@
 
         - name: Check the repository can be read
           ansible.builtin.command: apk update -q --repositories-file /dev/null --repository {{ klp_repo_line | quote }}
+          register: klp_read
           changed_when: false
+          failed_when: false
+          no_log: true
+
+        - name: Stop if it can't
+          ansible.builtin.assert:
+            that: klp_read.rc == 0
+            fail_msg: "cannot read the klp repository; check the channel, user and password"
+
+        - name: Remove other klp repositories
+          ansible.builtin.lineinfile:
+            path: /etc/apk/repositories
+            regexp: "{{ klp_other_repos }}"
+            state: absent
           no_log: true
 
         - name: Add the repository
           ansible.builtin.lineinfile:
             path: /etc/apk/repositories
-            regexp: "{{ klp_repo_regexp }}"
             line: "{{ klp_repo_line }}"
           no_log: true
 
@@ -151,11 +199,11 @@
             mode: "0600"
             content: |
               # Written by the klp installer, which reads it again on the next run.
-              KLP_CHANNEL='{{ klp_channel }}'
-              KLP_REPO='{{ klp_repo }}'
-              KLP_USER='{{ klp_user }}'
-              KLP_PASSWORD='{{ klp_password }}'
-              KLP_BOOTLOADER='{{ "yes" if klp_bootloader | bool else "no" }}'
+              KLP_CHANNEL='{{ klp_new.channel }}'
+              KLP_REPO='{{ klp_new.repo }}'
+              KLP_USER='{{ klp_new.user }}'
+              KLP_PASSWORD='{{ klp_new.password }}'
+              KLP_BOOTLOADER='{{ "yes" if klp_new.bootloader | bool else "no" }}'
           no_log: true
 
         - name: Install linux-klp and its livepatches
@@ -164,6 +212,18 @@
           register: klp_add
           changed_when: klp_add.stdout is search("Installing|Upgrading")
           notify: Update the boot loader
+
+        # Channels have different klp-mitigations with the same version, so apk alone keeps the old one.
+        - name: Install the channel's klp-mitigations
+          ansible.builtin.shell: |
+            sum() { cat /usr/share/klp/*.tsv | sha256sum; }
+            tmp=$(mktemp -d) && trap 'rm -r "$tmp"' EXIT && old=$(sum) &&
+            apk fetch -q --repositories-file /dev/null --repository {{ klp_repo_line | quote }} -o "$tmp" klp-mitigations &&
+            apk add -q "$tmp"/klp-mitigations-*.apk && apk del -q klp-mitigations || exit 1
+            [ "$old" = "$(sum)" ] || echo changed
+          register: klp_swap
+          changed_when: "'changed' in klp_swap.stdout_lines"
+          no_log: true
 
         - name: Check for the klp initramfs
           ansible.builtin.stat:
@@ -243,7 +303,7 @@
         - name: Remove the repository
           ansible.builtin.lineinfile:
             path: /etc/apk/repositories
-            regexp: "{{ klp_repo_regexp }}"
+            regexp: "{{ klp_other_repos }}"
             state: absent
           no_log: true
 
@@ -266,7 +326,7 @@
             path: /etc/update-extlinux.conf
             regexp: "^default="
             line: "default={{ klp_stock.stdout_lines[0] | regex_replace('^linux-', '') }}"
-          when: klp_boot == "extlinux" and klp_stock.stdout_lines
+          when: klp_boot == "extlinux" and klp_stock.stdout_lines | length > 0
           notify: Update the boot loader
 
     - name: Update the boot loader now
@@ -307,7 +367,7 @@
             path: /etc/update-extlinux.conf
             regexp: "^default="
             line: "default={{ klp_stock.stdout_lines[0] | regex_replace('^linux-', '') }}"
-          when: klp_boot == "extlinux" and klp_stock.stdout_lines
+          when: klp_boot == "extlinux" and klp_stock.stdout_lines | length > 0
           notify: Update the boot loader
 
         - name: Update the boot loader
@@ -336,7 +396,7 @@
           {{ 'running ' ~ ansible_facts.kernel ~ ', installed ' ~ (klp_installed.content | b64decode | trim)
              ~ ('' if ansible_facts.kernel == (klp_installed.content | b64decode | trim)
                 else ': reboot to start it. After the reboot, uname -r should end in -klp; if it does not, the VM ignored the on-disk kernel') ~ '. '
-             ~ klp_status.stdout_lines | join('; ')
+             ~ klp_status.stdout_lines | reject('match', 'patch:') | join('; ')
              if klp_state == 'present' else 'removed' ~ ('; reboot to leave the klp kernel' if ansible_facts.kernel is search('-klp$') else '') }}
 
   handlers:

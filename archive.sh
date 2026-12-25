@@ -3,7 +3,7 @@
 # usage: ./archive.sh [<archive root>]
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
-pkgdir="$here/linux-klp"
+pkgdir=${KLP_PKGDIR:-$here/linux-klp}
 root=${1:-/srv/kernel-archive}
 staging=${ARCHIVE_STAGING:-$HOME/work/archive}
 eval "$(grep -E "^(pkgver|pkgrel)=" "$pkgdir/APKBUILD")"

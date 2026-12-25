@@ -5,22 +5,25 @@ set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 rel=$1 mod=$2 d=$here/releases/$1
 br=$(echo "$rel" | cut -d. -f1-2)
-gits=("${STABLE_GIT:-$HOME/work/linux-stable-$br.git}" "${MAINLINE_GIT:-$HOME/work/linux-mainline}")
-[ -d "${gits[0]}" ] || { echo "module-txt: no stable git ${gits[0]}" >&2; exit 1; }
+stable=${STABLE_GIT:-$HOME/work/linux-stable-$br.git} mainline=${MAINLINE_LOG:-$HOME/work/linux-mainline-log.git}
+[ -d "$stable" ] || { echo "module-txt: no stable git $stable" >&2; exit 1; }
+has() { GIT_NO_LAZY_FETCH=1 git --git-dir="$1" cat-file -e "$2^{commit}" 2>/dev/null; }
+# The mainline copy holds only commit messages, so git downloads what one commit changed when asked.
+online() { timeout "${MODULE_TXT_TIMEOUT:-120}" git --git-dir="$mainline" "$@" 2>/dev/null; }
 # Flags a patch that is not byte-for-byte its upstream commit (git patch-id --stable).
 upstream() {
-  local sha g mine
+  local sha mine theirs
   sha=$(sed -n '1s/^From \([0-9a-f]\{40\}\) .*/\1/p' "$1")
   [ -n "$sha" ] || { echo " | not an upstream commit"; return; }
   mine=$(git patch-id --stable < "$1" | cut -d' ' -f1)
-  for g in "${gits[@]}"; do
-    # mainline is shallow and blobless: fetching a missing commit there pulls GBs of history.
-    GIT_NO_LAZY_FETCH=1 git --git-dir="$g" cat-file -e "$sha^{commit}" 2>/dev/null || continue
-    [ "$(git --git-dir="$g" show --format= "$sha" | git patch-id --stable | cut -d' ' -f1)" = "$mine" ] \
-      || echo " | modified from upstream ${sha:0:12}"
-    return
-  done
-  echo " | upstream commit ${sha:0:12} not found"
+  if has "$stable" "$sha"; then
+    theirs=$(git --git-dir="$stable" show --format= "$sha" | git patch-id --stable | cut -d' ' -f1)
+  else
+    has "$mainline" "$sha^" || online fetch -q --depth=2 origin "$sha" || :
+    theirs=$(online show --format= "$sha" | git patch-id --stable | cut -d' ' -f1) || theirs=
+    [ -n "$theirs" ] || { echo " | not compared with upstream ${sha:0:12}"; return; }
+  fi
+  [ "$theirs" = "$mine" ] || echo " | modified from upstream ${sha:0:12}"
 }
 echo "release: $rel"
 echo "module: $mod"

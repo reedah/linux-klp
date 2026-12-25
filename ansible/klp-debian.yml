@@ -1,0 +1,248 @@
+---
+# Set up linux-klp, a livepatchable kernel, on Debian 12 or 13. Never reboots.
+#   ansible-playbook -i inventory klp-debian.yml [-e klp_channel=... -e klp_user=... -e klp_password=...]
+- name: Set up linux-klp on Debian
+  hosts: all
+  become: true
+  vars:
+    klp_state: present
+    # Left empty, these keep the machine's saved settings; a new machine gets canary.
+    klp_channel: ""
+    klp_repo: ""
+    klp_user: ""
+    klp_password: ""
+    klp_channel_urls:
+      canary: https://canary.nuvoletta.net/debian
+      testing: https://repo.nuvoletta.net/testing/debian
+      stable: https://repo.nuvoletta.net/stable/debian
+    klp_conf: /etc/default/klp
+    klp_keyring: /usr/share/keyrings/klp.asc
+    klp_list: /etc/apt/sources.list.d/klp.list
+    klp_auth: /etc/apt/auth.conf.d/klp.conf
+    klp_key: |
+      -----BEGIN PGP PUBLIC KEY BLOCK-----
+
+      xv8AAAINBGsrVVABEACcBoraaO3wJt4HV6JVqzNLsHrozNN6on5OOR43VSB6zK3R
+      zbWvSg6l3V3/ocAk+gcrYEP52RSE3D/i75KhaDZQYb5ZRejfOgyxyQhD39O2X8K+
+      WF3B2MpVCOtlrcQfPYy9E2UnpyoIx3+1cX6YCP3MwPvIps/KoZtuhylRwop97p+P
+      qlFeSWrKinCL3zGPK+1JUpt43qS8AQfpMoT+p4BJ+TSY/lueQpCXh0oIwNC7073Q
+      lecGoqrMRihcFmcRsvCpJXIA8TsPXHD7eJ2fjjKiuH2Cq1Rdhq4/Y/ZA9RA4qOk7
+      TCxVUphcevveJs0iyrk/VUraH4V3lOCFk2F09yvlJolXkVb5cttnwkl6lZ55Y0ZK
+      OcfpgEE3xY0k0bdpSCj4+6wtEpzIbL2DQ8IFQIPcgjjpPVtkaPTQMRCULsZiNTJ+
+      1xFwdgNKU9F7oKCV0EEOOLi1+dznSaiLFqaOTyM42zCrST026pZ4n9y6WQlwLsYE
+      RTTvvIG+5gRmRgIZJBd86HwV8p2fyij1M5qYnTLpgkvRww2NFTrNbuWK6nVJjB2t
+      84Z2m82ZY/hLIwF/K0B6JNugPVbsG/jg0FrTWq5gXhL4DKc1ykHg36IIVrRaJgkL
+      Js2jGy0dJc4CcpvfG5i80vlhF1PwvcGbPSuaAOMZ46nGq0z69enc/D4OZRMCjQAR
+      AQABzf8AAAAnTnV2b2xldHRhIGtlcm5lbCA8a2VybmVsQG51dm9sZXR0YS5uZXQ+
+      wv8AAAI2BBMBCgAgBQJrK1VQFiEEmSgHR4Uz1wEY34aW+ceCkqBYYugCGwMACgkQ
+      +ceCkqBYYuhZZA//QgHoZJhWVJfm/2ytxFdh2xu1JyvMsAFR6vZH1ItGXI1XEKBB
+      vJ/mHkSFyy+rck5PFgK1DHacGsAOVyVmH7ilOKTXC0Mp5Z2kVKZKcJZIS5Z7/ASe
+      CiAAqKSpeK90Uzjx4mxq2opkaOfsUddgg6PUc0+SZruux+hjmycA4GpS/XvNVrwh
+      wU29XZ1jQuTnYnKEHmrBYqzjxopcpRULeqZFPJ6eAz6NsJQ+zHhARemSB7SyY3E7
+      a/by6QEDlJeE0F4rrEzwJNZ+5z8g6ylJNOo43uRWMxRiVWCT2qwwblEq+l9YW4jp
+      PLwzHvFoegV0rNOvjdc5Z7KSABs/iCXgadzqsTeAQv+VjQ2pbUo4AEP9XBunIMPK
+      +GTFUw6CNyFCNp4oeAM4rC2E3q54dIN113qeBGgy1B8BoHZqs7rGQzYJaxULM6bf
+      C4KP5+FYkKkA8IJ9hwhP3EYXK1qo4XHzfY2tBl0BTrbqfNOFgUJvml9LFDO77SXa
+      +9eTeMJbmQ5295jwNN9SGqkWHfhDmWTvmRTxl1McD79m8IEF+cIBn7IdtzAA931w
+      q9NPCgu38W6NZsAcfY4eRnj2YOU88wG2GT/H9ZsSCU/yjhkMw8JEO+AGqSQN78cj
+      6TLwkri/F+oZKUUEFKf16x/d9ta7HNUfu02WlAr/0ZGEKyhd1aVzmnorpuA=
+      =1zvv
+      -----END PGP PUBLIC KEY BLOCK-----
+    klp_saved: >-
+      {{ dict(klp_conf_file.content | default('') | b64decode | regex_findall("(?m)^(KLP_[A-Z]+)='(.*)'$")) }}
+    klp_new:
+      channel: "{{ klp_channel or klp_saved.KLP_CHANNEL | default('canary') }}"
+      repo: "{{ klp_repo or ('' if klp_channel else klp_saved.KLP_REPO | default('')) }}"
+      # A saved account never goes to a repository given in this run.
+      user: "{{ klp_user or ('' if klp_repo else klp_saved.KLP_USER | default('')) }}"
+      password: "{{ klp_password or ('' if klp_repo else klp_saved.KLP_PASSWORD | default('')) }}"
+    klp_url: "{{ klp_new.repo or klp_channel_urls[klp_new.channel] }}"
+    klp_repo_line: "deb [arch=amd64 signed-by={{ klp_keyring }}] {{ klp_url }} ./"
+    # Canary is open, so it never gets the account.
+    klp_auth_line: >-
+      {{ 'machine ' ~ klp_url ~ ' login ' ~ klp_new.user ~ ' password ' ~ klp_new.password
+         if klp_new.user and klp_url != klp_channel_urls.canary else '' }}
+
+  tasks:
+    - name: Check this is a Debian VM that can run linux-klp
+      ansible.builtin.assert:
+        that:
+          - ansible_facts.distribution == "Debian"
+          - ansible_facts.distribution_major_version in ["12", "13"]
+          - ansible_facts.architecture == "x86_64"
+          - klp_state in ["present", "absent"]
+        fail_msg: "needs x86_64 Debian 12 or 13"
+
+    - name: Look for a container
+      ansible.builtin.command: systemd-detect-virt -c
+      register: klp_container
+      changed_when: false
+      failed_when: false
+
+    - name: A container runs its host's kernel
+      ansible.builtin.assert:
+        that: klp_container.rc != 0
+        fail_msg: "this is a container ({{ klp_container.stdout }}), which runs its host's kernel"
+
+    - name: Look for settings from an earlier run
+      ansible.builtin.stat:
+        path: "{{ klp_conf }}"
+      register: klp_conf_stat
+
+    - name: Read them
+      ansible.builtin.slurp:
+        src: "{{ klp_conf }}"
+      register: klp_conf_file
+      when: klp_conf_stat.stat.exists
+      no_log: true
+
+    - name: Set up
+      when: klp_state == "present"
+      block:
+        - name: Check the settings
+          ansible.builtin.assert:
+            that:
+              - klp_new.repo | length > 0 or klp_new.channel in klp_channel_urls
+              - klp_new.repo | length > 0 or klp_new.channel == "canary" or klp_new.user | length > 0
+              - klp_new.user | length == 0 or klp_new.password | string | length > 0
+              - (klp_new.user ~ klp_new.password) is regex("^[A-Za-z0-9._~-]*$")
+              - klp_new.repo is regex("^[A-Za-z0-9.:/_~%+-]*$")
+            fail_msg: >-
+              unknown channel, or testing and stable without a user and password
+              (letters, digits and . _ ~ - only)
+
+        - name: Install the repository key
+          ansible.builtin.copy:
+            content: "{{ klp_key }}"
+            dest: "{{ klp_keyring }}"
+            mode: "0644"
+
+        - name: Check the repository can be read
+          ansible.builtin.shell: |
+            tmp=$(mktemp -d) && trap 'rm -rf "$tmp"' EXIT && umask 077 && cd "$tmp" &&
+            echo {{ klp_repo_line | quote }} > klp.list && echo {{ klp_auth_line | quote }} > auth &&
+            apt-get update -qq -o Dir::Etc::sourcelist="$tmp/klp.list" -o Dir::Etc::sourceparts=/dev/null \
+              -o Dir::Etc::netrc="$tmp/auth" -o Dir::Etc::netrcparts=/dev/null \
+              -o APT::Update::Error-Mode=any -o APT::Get::List-Cleanup=0
+          register: klp_read
+          changed_when: false
+          failed_when: false
+          no_log: true
+
+        - name: Stop if it can't
+          ansible.builtin.assert:
+            that: klp_read.rc == 0
+            fail_msg: "cannot read the klp repository; check the channel, user and password"
+
+        - name: Add the repository
+          ansible.builtin.copy:
+            content: "{{ klp_repo_line }}\n"
+            dest: "{{ klp_list }}"
+            mode: "0644"
+
+        - name: Save the account for apt
+          ansible.builtin.copy:
+            content: "{{ klp_auth_line }}\n"
+            dest: "{{ klp_auth }}"
+            mode: "0600"
+          when: klp_auth_line | length > 0
+          no_log: true
+
+        - name: Remove an account that is no longer needed
+          ansible.builtin.file:
+            path: "{{ klp_auth }}"
+            state: absent
+          when: klp_auth_line | length == 0
+
+        - name: Save the settings for install-debian.sh
+          ansible.builtin.copy:
+            dest: "{{ klp_conf }}"
+            mode: "0600"
+            content: |
+              # Written by the klp installer, which reads it again on the next run.
+              KLP_CHANNEL='{{ klp_new.channel }}'
+              KLP_REPO='{{ klp_new.repo }}'
+              KLP_USER='{{ klp_new.user }}'
+              KLP_PASSWORD='{{ klp_new.password }}'
+          no_log: true
+
+        - name: Find the hypervisor
+          ansible.builtin.command: systemd-detect-virt
+          register: klp_virt
+          changed_when: false
+          failed_when: false
+
+        - name: Install linux-klp
+          ansible.builtin.apt:
+            name: "{{ ['linux-klp'] + (['linux-klp-cloud-modules'] if klp_cloud else []) }}"
+            state: latest
+            update_cache: true
+          vars:
+            klp_cloud: >-
+              {{ klp_virt.stdout in ['amazon', 'google', 'microsoft', 'vmware', 'xen']
+                 or ansible_facts.devices | select('match', 'nvme') | list | length > 0 }}
+
+        - name: Read the installed klp kernel
+          ansible.builtin.slurp:
+            src: /usr/share/kernel/klp/kernel.release
+          register: klp_kernel
+
+        - name: Read GRUB's default entry
+          ansible.builtin.command: grep -m1 '^[[:space:]]*linux' /boot/grub/grub.cfg
+          register: klp_grub
+          changed_when: false
+          failed_when: false
+
+        - name: Look for Secure Boot
+          ansible.builtin.command: mokutil --sb-state
+          register: klp_sb
+          changed_when: false
+          failed_when: false
+
+        - name: Show the livepatch status
+          ansible.builtin.command: klp status
+          register: klp_status
+          changed_when: false
+          failed_when: false
+
+        - name: Report
+          ansible.builtin.debug:
+            msg: >-
+              {{ ['running ' ~ ansible_facts.kernel ~ ', installed ' ~ klp_rel]
+                 + (klp_status.stdout_lines | reject('match', 'patch:') | list if ansible_facts.kernel == klp_rel else ['reboot to start it']
+                    + (['warning: GRUB does not start it by default'] if klp_rel not in klp_grub.stdout else [])
+                    + (['Secure Boot is on: before the reboot, run mokutil --import /usr/share/klp/secure-boot.der']
+                       if 'enabled' in klp_sb.stdout | default('') else [])) }}
+          vars:
+            klp_rel: "{{ klp_kernel.content | b64decode | trim }}"
+
+    - name: Remove
+      when: klp_state == "absent"
+      block:
+        - name: List the installed kernels and klp packages
+          ansible.builtin.command: dpkg-query -W -f '${db:Status-Abbrev}${Package}\n'
+          register: klp_dpkg
+          changed_when: false
+
+        - name: Keep a kernel to boot
+          ansible.builtin.assert:
+            that: klp_dpkg.stdout_lines | select('match', '^ii +linux-image-') | reject('search', '-klp$') | list | length > 0
+            fail_msg: "install linux-image-amd64 first: without it there is no kernel left to boot"
+
+        - name: Remove the packages
+          ansible.builtin.apt:
+            name: >-
+              {{ klp_dpkg.stdout_lines | map('regex_replace', '^.. +', '')
+                 | select('match', '^(linux-klp.*|linux-image-.*-klp|klp-tools|klp-mitigations)$') | list }}
+            state: absent
+            purge: true
+
+        - name: Remove the repository, key and settings
+          ansible.builtin.file:
+            path: "{{ item }}"
+            state: absent
+          loop: ["{{ klp_list }}", "{{ klp_auth }}", "{{ klp_keyring }}", "{{ klp_conf }}"]
+
+        - name: Report
+          ansible.builtin.debug:
+            msg: "removed{{ '; reboot to leave the klp kernel' if ansible_facts.kernel is search('-klp$') else '' }}"

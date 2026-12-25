@@ -36,7 +36,7 @@ deb() { # <name> <version> <arch> <description> [control lines]
 modules() { # <main|cloud|extras> <package root>
   local d=$2/usr/lib/modules/$rel g f
   while IFS=$'\t' read -r _ g f; do
-    [ "$g" = "$1" ] || continue
+    [ "$g" = "$1" ] && [ -e "$all/kernel/$f.ko.gz" ] || continue
     mkdir -p "$d/kernel/$(dirname "$f")"
     cp "$all/kernel/$f.ko.gz" "$d/kernel/$f.ko.gz"
   done < <(grep -v '^#' "$split")
@@ -80,8 +80,11 @@ kernel() {
   split=$x/module-groups.list all=$w/all
   mkdir -p "$all"
   cp -a "$x/linux-klp/lib/modules/$rel/kernel" "$x/linux-klp-extra-modules/lib/modules/$rel/kernel" "$all/"
-  diff <(cd "$all/kernel" && find . -name '*.ko.gz' | sed 's|^\./||; s|\.ko\.gz$||' | sort) \
-    <(grep -v '^#' "$split" | cut -f3 | sort) || { echo "module-groups.list does not list exactly the shipped modules" >&2; exit 1; }
+  (cd "$all/kernel" && find . -name '*.ko.gz' | sed 's|^\./||; s|\.ko\.gz$||' | sort) > "$w/shipped"
+  grep -v '^#' "$split" | cut -f3 | sort > "$w/listed"
+  comm -13 "$w/shipped" "$w/listed" | sed 's/^/listed, not in this kernel: /'
+  comm -23 "$w/shipped" "$w/listed" | sed 's/^/not in module-groups.list: /' > "$w/unlisted"
+  [ ! -s "$w/unlisted" ] || { cat "$w/unlisted" >&2; exit 1; }
 
   p=linux-image-$rel r=$w/linux-image-$rel
   mkdir -p "$r/boot" "$r/DEBIAN"

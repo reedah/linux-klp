@@ -161,6 +161,9 @@ libiscsi	extras	drivers/scsi/libiscsi
 libiscsi_tcp	extras	drivers/scsi/libiscsi_tcp
 raid_class	extras	drivers/scsi/raid_class
 scsi_transport_iscsi	extras	drivers/scsi/scsi_transport_iscsi
+iscsi_target_mod	extras	drivers/target/iscsi/iscsi_target_mod
+target_core_file	extras	drivers/target/target_core_file
+target_core_iblock	extras	drivers/target/target_core_iblock
 target_core_mod	extras	drivers/target/target_core_mod
 ehci_platform	extras	drivers/usb/host/ehci-platform
 uas	extras	drivers/usb/storage/uas

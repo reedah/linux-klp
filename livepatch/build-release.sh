@@ -7,6 +7,8 @@ rel=${1:?release, e.g. 7.3.7-4-klp}
 dir=$here/releases/$rel arch=${KLP_ARCHIVE:-/srv/kernel-archive}/$rel
 [ -f "$dir/series" ] || { echo "no $dir/series" >&2; exit 2; }
 [ -d "$arch" ] || { echo "no archive $arch" >&2; exit 2; }
+exec 6>"$dir/.build.lock"
+flock 6
 
 mapfile -t names < <(sed -e 's/#.*//' -e 's/[[:space:]]*$//' -e '/^$/d' "$dir/series")
 [ ${#names[@]} -gt 0 ] || { echo "$rel: series is empty, nothing to build"; exit 0; }
